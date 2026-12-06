@@ -1,0 +1,40 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          coverage: none
+          tools: wp-cli
+      - name: Check the version matches the tag
+        run: |
+          v="${GITHUB_REF_NAME#v}"
+          grep -q "Version:           $v" filehost-video.php
+          grep -q "Stable tag: $v" readme.txt
+          grep -q "'FILEHOST_VERSION', '$v'" filehost-video.php
+      - name: Translation template
+        run: wp i18n make-pot . languages/filehost-video.pot --domain=filehost-video --exclude=vendor,tests,node_modules
+      - name: Build zip
+        run: |
+          mkdir -p dist
+          git add -f languages/filehost-video.pot
+          git -c user.name=release -c user.email=release@localhost commit -qm pot
+          git archive --format=zip --prefix=filehost-video/ -o "dist/filehost-video-${GITHUB_REF_NAME#v}.zip" HEAD
+          cd dist && sha256sum *.zip > SHA256SUMS
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/*.zip
+            dist/SHA256SUMS
+          generate_release_notes: true

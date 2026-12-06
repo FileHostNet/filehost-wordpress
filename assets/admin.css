@@ -1,0 +1,43 @@
+.filehost-inline { margin-left: 12px; }
+.filehost-modal { position: fixed; inset: 0; z-index: 160000; display: flex; align-items: center; justify-content: center; background: rgba(0, 0, 0, .6); }
+.filehost-modal[hidden] { display: none; }
+.filehost-modal-open { overflow: hidden; }
+.filehost-modal-box { width: min(960px, 94vw); max-height: 88vh; overflow: auto; padding: 16px 20px 20px; background: #fff; border-radius: 4px; box-shadow: 0 10px 40px rgba(0, 0, 0, .3); }
+.filehost-tabs { display: flex; align-items: center; gap: 4px; margin-bottom: 14px; border-bottom: 1px solid #dcdcde; }
+.filehost-tab { padding: 8px 14px; border: 1px solid transparent; border-bottom: 0; border-radius: 4px 4px 0 0; background: none; cursor: pointer; font-size: 14px; color: #50575e; }
+.filehost-tab.is-active { border-color: #dcdcde; background: #fff; color: #1d2327; margin-bottom: -1px; }
+.filehost-close { margin-left: auto; border: 0; background: none; cursor: pointer; color: #50575e; padding: 6px; border-radius: 4px; }
+.filehost-close:hover { background: #f0f0f1; }
+.filehost-bar { display: flex; gap: 8px; margin-bottom: 12px; flex-wrap: wrap; }
+.filehost-bar .filehost-search { flex: 1 1 200px; }
+.filehost-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 12px; }
+.filehost-card { display: flex; flex-direction: column; gap: 6px; padding: 0; border: 1px solid #dcdcde; border-radius: 4px; background: #fff; cursor: pointer; text-align: left; overflow: hidden; }
+.filehost-card:hover, .filehost-card:focus { border-color: #2271b1; outline: none; box-shadow: 0 0 0 1px #2271b1; }
+.filehost-thumb { position: relative; display: block; aspect-ratio: 16 / 9; background: #1d2327; }
+.filehost-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.filehost-len { position: absolute; right: 6px; bottom: 6px; padding: 1px 5px; border-radius: 4px; background: rgba(0, 0, 0, .75); color: #fff; font-size: 11px; }
+.filehost-card.is-processing .filehost-thumb img { opacity: .5; }
+.filehost-name { padding: 0 8px 8px; font-size: 13px; line-height: 1.3; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.filehost-more { margin-top: 12px; }
+.filehost-empty, .filehost-error { grid-column: 1 / -1; color: #50575e; }
+.filehost-error, .filehost-row.is-error .filehost-row-status { color: #d63638; }
+.filehost-drop { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; padding: 36px 16px; border: 1px dashed #8c8f94; border-radius: 4px; cursor: pointer; color: #50575e; }
+.filehost-drop.is-over { border-color: #2271b1; background: #f0f6fc; }
+.filehost-drop .dashicons { font-size: 32px; width: 32px; height: 32px; }
+.filehost-list { margin-top: 12px; }
+.filehost-row { padding: 8px 0; border-bottom: 1px solid #f0f0f1; }
+.filehost-row-top { display: flex; align-items: center; gap: 10px; }
+.filehost-row-name { flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.filehost-progress { height: 6px; margin-top: 6px; border-radius: 4px; background: #f0f0f1; overflow: hidden; }
+.filehost-progress i { display: block; height: 100%; width: 0; background: #2271b1; transition: width .2s; }
+.filehost-row.is-done .filehost-progress { display: none; }
+.filehost-insert-button .dashicons { vertical-align: text-top; font-size: 17px; width: 17px; height: 17px; }
+.filehost-shortcode { margin: 8px 0 16px; }
+.filehost-picker-inline { padding: 16px 20px; background: #fff; border: 1px solid #dcdcde; border-radius: 4px; }
+.filehost-block-paste { display: flex; gap: 8px; margin-top: 12px; width: 100%; }
+.filehost-block-paste input { flex: 1 1 auto; }
+.filehost-stats td, .filehost-stats th { padding: 6px 8px; }
+.filehost-badge { display: inline-block; padding: 1px 6px; border-radius: 4px; font-size: 12px; background: #f0f0f1; }
+.filehost-badge.is-dead { background: #fcf0f1; color: #d63638; }
+.filehost-badge.is-ok { background: #edfaef; color: #00a32a; }
+.filehost-table td { vertical-align: middle; }

@@ -1,0 +1,86 @@
+<?php
+/**
+ * Loads the plugin with minimal WordPress stubs and checks its pure logic (no WordPress install needed):
+ *   php tests/smoke-test.php
+ * Not shipped (the download leaves tests/ out).
+ */
+
+define('ABSPATH', __DIR__ . '/');
+define('MINUTE_IN_SECONDS', 60);
+define('HOUR_IN_SECONDS', 3600);
+
+$GLOBALS['fh_options'] = array();
+$GLOBALS['fh_meta'] = array();
+$GLOBALS['fh_hooks'] = array();
+$GLOBALS['fh_template'] = 'dooplay';
+
+function add_action($hook, $cb) { $GLOBALS['fh_hooks'][] = $hook; }
+function add_filter($hook, $cb) { $GLOBALS['fh_hooks'][] = $hook; }
+function add_shortcode($tag, $cb) { $GLOBALS['fh_shortcode'] = $cb; }
+function register_activation_hook($f, $cb) {}
+function register_deactivation_hook($f, $cb) {}
+function plugin_dir_path($f) { return dirname($f) . '/'; }
+function plugin_dir_url($f) { return 'http://example.test/wp-content/plugins/filehost-video/'; }
+function plugin_basename($f) { return 'filehost-video/filehost-video.php'; }
+function __($s) { return $s; }
+function _n($a, $b, $n) { return $n === 1 ? $a : $b; }
+function esc_url($s) { return htmlspecialchars((string) $s, ENT_QUOTES); }
+function esc_attr($s) { return htmlspecialchars((string) $s, ENT_QUOTES); }
+function esc_html($s) { return htmlspecialchars((string) $s, ENT_QUOTES); }
+function untrailingslashit($s) { return rtrim((string) $s, '/\\'); }
+function wp_parse_args($a, $d) { return array_merge($d, (array) $a); }
+function get_option($k, $d = false) { return isset($GLOBALS['fh_options'][$k]) ? $GLOBALS['fh_options'][$k] : $d; }
+function apply_filters($h, $v) { return $v; }
+function get_template() { return $GLOBALS['fh_template']; }
+function get_stylesheet() { return $GLOBALS['fh_template']; }
+function wp_parse_url($u, $c = -1) { return parse_url($u, $c); }
+function shortcode_atts($d, $a) { return array_merge($d, array_intersect_key((array) $a, $d)); }
+function get_post_meta($id, $k, $single = false) { return isset($GLOBALS['fh_meta'][$id][$k]) ? $GLOBALS['fh_meta'][$id][$k] : ''; }
+function update_post_meta($id, $k, $v) { $GLOBALS['fh_meta'][$id][$k] = $v; }
+function delete_post_meta($id, $k) { unset($GLOBALS['fh_meta'][$id][$k]); }
+function remove_accents($s) { return $s; }
+
+$fails = 0;
+function check($ok, $msg) { global $fails; echo ($ok ? 'ok   ' : 'FAIL ') . $msg . "\n"; $fails += $ok ? 0 : 1; }
+
+require dirname(__DIR__) . '/filehost-video.php';
+
+check(filehost_base_url() === 'https://filehost.net', 'default base address');
+check(filehost_code_from_url('https://filehost.net/v/abc123XY') === 'abc123XY', 'code from /v/ link');
+check(filehost_code_from_url('https://www.filehost.net/de/e/abc_12-3') === 'abc_12-3', 'code from /e/ link with language');
+check(filehost_code_from_url('https://evil.example/v/abc123') === '', 'other hosts ignored');
+check(filehost_code_from_url('https://filehost.net/f/abc123') === '', 'file pages ignored');
+
+$html = filehost_player_html('abc123', 640, 360, true);
+check(strpos($html, 'src="https://filehost.net/e/abc123"') !== false && strpos($html, 'padding-top:56.25%') !== false, 'responsive player');
+check(strpos(filehost_player_html('ab"c<1', 0, 0, false), 'e/abc1"') !== false, 'code is sanitised');
+check(filehost_player_html('', 1, 1) === '', 'no player without a code');
+$sc = $GLOBALS['fh_shortcode'];
+check(strpos($sc(array('url' => 'https://filehost.net/v/zzz999')), '/e/zzz999') !== false, 'shortcode with url');
+
+check(filehost_dooplay_active(), 'DooPlay detected');
+$GLOBALS['fh_meta'][5]['repeatable_fields'] = array(array('name' => 'Other', 'select' => 'iframe', 'idioma' => 'es', 'url' => 'https://other.example/e/x'));
+check(filehost_players_add(5, 'abc123', 'FileHost HD'), 'player added');
+check(!filehost_players_add(5, 'abc123'), 'same video not added twice');
+$players = filehost_players_get(5);
+check(count($players) === 2 && $players[0]['name'] === 'Other' && $players[1]['select'] === 'iframe' && $players[1]['url'] === 'https://filehost.net/e/abc123', 'existing players kept, iframe entry added');
+check(filehost_players_remove(5, array('abc123')) === 1 && count(filehost_players_get(5)) === 1, 'player removed, others kept');
+
+check(filehost_normalize_title('The.Matrix.1999.1080p.BluRay.x264.mkv') === 'the matrix', 'release name normalised');
+check(filehost_normalize_title('The Matrix (1999)') === 'the matrix', 'post title normalised');
+check(filehost_title_year('The.Matrix.1999.1080p') === 1999, 'year read');
+check(filehost_normalize_title('Spider-Man: No Way Home') === 'spider man no way home', 'punctuation removed');
+
+// Offload replacement patterns (same expressions as filehost_offload_replace_in_posts()).
+$path = '/wp-content/uploads/2026/12/clip.mp4';
+$quoted = preg_quote($path, '#');
+$block = '<!-- wp:filehost/video {"code":"abc123"} /-->';
+$content = "A\n<!-- wp:video {\"id\":42} -->\n<figure class=\"wp-block-video\"><video controls src=\"https://site.example{$path}\"></video></figure>\n<!-- /wp:video -->\nB [video width=\"640\" mp4=\"https://site.example{$path}\"][/video] C";
+$new = preg_replace('#<!-- wp:video \{[^}]*"id":42\b[^}]*\} -->.*?<!-- /wp:video -->#s', $block, $content);
+$new = preg_replace('#\[video\b[^\]]*' . $quoted . '[^\]]*\](?:\s*\[/video\])?#', '[filehost code="abc123"]', $new);
+check(strpos($new, $block) !== false && strpos($new, '[filehost code="abc123"]') !== false && strpos($new, 'wp:video') === false && strpos($new, '[video') === false, 'video block and shortcode replaced');
+
+check(in_array('wp_ajax_filehost_token', $GLOBALS['fh_hooks'], true) && in_array('wp_ajax_filehost_dp_add', $GLOBALS['fh_hooks'], true), 'AJAX actions registered');
+
+echo $fails ? "\n{$fails} failed\n" : "\nall passed\n";
+exit($fails ? 1 : 0);
