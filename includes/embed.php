@@ -16,7 +16,7 @@ function filehost_player_html( $code, $width = 0, $height = 0, $responsive = nul
 	$height     = (int) $height > 0 ? (int) $height : (int) filehost_option( 'height' );
 	$responsive = $responsive === null ? (bool) filehost_option( 'responsive' ) : (bool) $responsive;
 	$iframe     = sprintf(
-		'<iframe src="%s" width="%d" height="%d" frameborder="0" scrolling="no" allow="autoplay; fullscreen; picture-in-picture" allowfullscreen loading="lazy"%s></iframe>',
+		'<iframe src="%s" width="%d" height="%d" frameborder="0" scrolling="no" allow="autoplay; fullscreen; picture-in-picture" allowfullscreen loading="lazy" referrerpolicy="no-referrer-when-downgrade"%s></iframe>',
 		esc_url( filehost_embed_url( $code ) ),
 		$width,
 		$height,
