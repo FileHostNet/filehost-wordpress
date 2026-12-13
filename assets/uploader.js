@@ -15,12 +15,18 @@
     'use strict';
 
     var PARALLEL = 3;
+    var PARALLEL_MAX = 8;
     var RETRIES = 6;
 
-    function request(method, url, token, body, headers) {
+    function request(method, url, token, body, headers, onSent) {
         return new Promise(function (resolve, reject) {
             var xhr = new XMLHttpRequest();
             xhr.open(method, url);
+
+            if (onSent && xhr.upload) {
+                xhr.upload.onprogress = function (e) { onSent(e.loaded); };
+            }
+
             xhr.setRequestHeader('Accept', 'application/json');
 
             if (token) {
@@ -64,16 +70,23 @@
         var origin = base.replace(/^(https?:\/\/[^/]+).*$/, '$1');
         var total = file.size;
         var sent = {};
+        var moving = {};
+        var started = Date.now();
 
         if (!token) {
             return Promise.reject(new Error('Missing upload token.'));
         }
 
+        function sentBytes() {
+            var done = 0;
+            Object.keys(sent).forEach(function (k) { done += sent[k]; });
+            Object.keys(moving).forEach(function (k) { done += moving[k]; });
+            return Math.min(done, total);
+        }
+
         function progress() {
             if (options.onProgress) {
-                var done = 0;
-                Object.keys(sent).forEach(function (k) { done += sent[k]; });
-                options.onProgress(Math.min(done, total), total);
+                options.onProgress(sentBytes(), total);
             }
         }
 
@@ -84,18 +97,29 @@
                 throw fail(start, 'The upload could not start.');
             }
 
-            function sendChunk(index, attempt) {
+            // One URL for every chunk of the upload (index in X-Chunk-Index): the browser asks the
+            // CORS preflight once per upload, not before every chunk.
+            function sendChunk(index, attempt, onSent) {
                 var from = index * up.chunk_bytes;
                 var part = file.slice(from, Math.min(total, from + up.chunk_bytes));
                 var direct = up.chunk_url && up.chunk_token;
-                var url = direct ? up.chunk_url + index : base + '/' + up.upload_id + '/' + index;
-                var headers = { 'Content-Type': 'application/octet-stream' };
+                var url = direct ? up.chunk_url + 'chunk' : base + '/' + up.upload_id + '/chunk';
+                var headers = { 'Content-Type': 'application/octet-stream', 'X-Chunk-Index': String(index) };
 
                 if (direct) {
                     headers['X-Upload-Token'] = up.chunk_token;
                 }
 
-                return request('POST', url, direct ? null : token, part, headers).then(function (res) {
+                return request('POST', url, direct ? null : token, part, headers, function (loaded) {
+                    moving[index] = loaded;
+                    progress();
+
+                    if (onSent) {
+                        onSent();
+                    }
+                }).then(function (res) {
+                    delete moving[index];
+
                     if (res.status === 200) {
                         sent[index] = part.size;
                         progress();
@@ -103,26 +127,62 @@
                     }
 
                     if (retryable(res.status) && attempt < RETRIES) {
-                        return wait(Math.min(30000, 1000 * Math.pow(2, attempt))).then(function () { return sendChunk(index, attempt + 1); });
+                        return wait(Math.min(30000, 1000 * Math.pow(2, attempt))).then(function () { return sendChunk(index, attempt + 1, onSent); });
                     }
 
                     throw fail(res);
                 });
             }
 
+            // Chunks in flight: the first alone until it is under way (its preflight answered and
+            // cached), then 3, more on a fast line (about 3 s of sending queued, at most 8) so the
+            // pause after each chunk never leaves the line idle.
             function pool(indexes) {
                 var queue = indexes.slice();
-                var workers = [];
+                var active = 0;
+                var underway = false;
 
-                function next() {
-                    return queue.length ? sendChunk(queue.shift(), 0).then(next) : Promise.resolve();
-                }
+                return new Promise(function (resolve, reject) {
+                    var failed = false;
 
-                for (var i = 0; i < Math.min(PARALLEL, queue.length); i++) {
-                    workers.push(next());
-                }
+                    function target() {
+                        if (!underway) {
+                            return 1;
+                        }
 
-                return Promise.all(workers);
+                        var seconds = Math.max(0.5, (Date.now() - started) / 1000);
+                        var ahead = Math.ceil((sentBytes() / seconds) * 3 / up.chunk_bytes);
+
+                        return Math.max(PARALLEL, Math.min(PARALLEL_MAX, ahead + 2));
+                    }
+
+                    function fill() {
+                        if (failed) {
+                            return;
+                        }
+
+                        while (active < target() && queue.length) {
+                            active++;
+                            sendChunk(queue.shift(), 0, function () {
+                                underway = true;
+                                fill();
+                            }).then(function () {
+                                active--;
+                                underway = true;
+                                fill();
+                            }, function (error) {
+                                failed = true;
+                                reject(error);
+                            });
+                        }
+
+                        if (!active && !queue.length) {
+                            resolve();
+                        }
+                    }
+
+                    fill();
+                });
             }
 
             function complete(round) {

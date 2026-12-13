@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.2 (2026-12-13)
+
+- Visitor uploads are faster: one CORS check per upload instead of one per chunk, and more chunks in flight on fast connections.
+
 ## 1.0.1 (2026-12-12)
 
 - Embedded players tell FileHost.net the page they are on (`referrerpolicy="no-referrer-when-downgrade"` on the iframe), so the page shows up in traffic stats and in player feedback.

@@ -4,7 +4,7 @@ Tags: video, video hosting, embed, video player, dooplay
 Requires at least: 6.0
 Tested up to: 7.0
 Requires PHP: 7.4
-Stable tag: 1.0.1
+Stable tag: 1.0.2
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -59,6 +59,9 @@ Offload asks FileHost.net to fetch the file from your site, so the site has to b
 An "iframe" player with the FileHost.net player address, added next to your existing players.
 
 == Changelog ==
+
+= 1.0.2 =
+* Visitor uploads are faster: one CORS check per upload instead of one per chunk, and more chunks in flight on fast connections.
 
 = 1.0.1 =
 * Embedded players tell FileHost.net the page they are on (referrerpolicy="no-referrer-when-downgrade"), so your page shows up in your traffic stats and in player feedback.
