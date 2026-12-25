@@ -3,7 +3,7 @@
  * account, without your API key ever reaching the browser.
  *
  * 1. On your server, get a browser upload token with your key (it expires, default 1 hour):
- *      GET https://filehost.net/api/upload/token?key=YOUR_API_KEY[&fld_id=FOLDER][&ttl=3600]
+ *      GET https://api.filehost.net/upload/token?key=YOUR_API_KEY[&fld_id=FOLDER][&ttl=3600]
  *    and return its "result" object (or the whole answer) as JSON from an address of your site.
  * 2. On your page:
  *      <div data-filehost-uploader data-token-url="/filehost-token.php"></div>
@@ -66,7 +66,7 @@
     function upload(file, options) {
         options = options || {};
         var token = options.token;
-        var base = String(options.uploadUrl || 'https://filehost.net/api/uploads/chunked').replace(/\/+$/, '');
+        var base = String(options.uploadUrl || 'https://api.filehost.net/uploads/chunked').replace(/\/+$/, '');
         var origin = base.replace(/^(https?:\/\/[^/]+).*$/, '$1');
         var total = file.size;
         var sent = {};

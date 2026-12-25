@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.3 (2026-12-25)
+
+- Visitor uploads use the API host, api.filehost.net, by default.
+
 ## 1.0.2 (2026-12-13)
 
 - Visitor uploads are faster: one CORS check per upload instead of one per chunk, and more chunks in flight on fast connections.
