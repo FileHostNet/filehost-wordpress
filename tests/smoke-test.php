@@ -14,7 +14,7 @@ $GLOBALS['fh_meta'] = array();
 $GLOBALS['fh_hooks'] = array();
 $GLOBALS['fh_template'] = 'dooplay';
 
-function add_action($hook, $cb) { $GLOBALS['fh_hooks'][] = $hook; }
+function add_action($hook, $cb) { $GLOBALS['fh_hooks'][] = $hook; if ($hook === 'filehost_sync') { $GLOBALS['fh_cron'] = $cb; } }
 function add_filter($hook, $cb) { $GLOBALS['fh_hooks'][] = $hook; }
 function add_shortcode($tag, $cb) { $GLOBALS['fh_shortcode'] = $cb; }
 function register_activation_hook($f, $cb) {}
@@ -42,8 +42,31 @@ function wp_slash($v) { return is_array($v) ? array_map('wp_slash', $v) : (is_st
 function update_post_meta($id, $k, $v) { $GLOBALS['fh_meta'][$id][$k] = wp_unslash($v); }
 function get_post_field($f, $id) { return $GLOBALS['fh_posts'][$id]; }
 function wp_update_post($p) { $GLOBALS['fh_posts'][$p['ID']] = wp_unslash($p['post_content']); return $p['ID']; }
-function is_wp_error($v) { return false; }
-function current_user_can($cap, $id = 0) { return !in_array($id, $GLOBALS['fh_locked'], true); }
+function is_wp_error($v) { return $v instanceof WP_Error; }
+class WP_Error {
+    private $message;
+    private $data;
+    public function __construct($code = '', $message = '', $data = null) { $this->message = $message; $this->data = $data; }
+    public function get_error_message() { return $this->message; }
+    public function get_error_data() { return $this->data; }
+}
+function current_user_can($cap, $id = 0) { return !in_array($id, $GLOBALS['fh_locked'], true) && !in_array($cap, $GLOBALS['fh_denied'], true); }
+$GLOBALS['fh_denied'] = array();
+$GLOBALS['fh_transients'] = array();
+function get_transient($k) { return isset($GLOBALS['fh_transients'][$k]) ? $GLOBALS['fh_transients'][$k] : false; }
+function set_transient($k, $v, $ttl = 0) { $GLOBALS['fh_transients'][$k] = $v; }
+function delete_transient($k) { unset($GLOBALS['fh_transients'][$k]); }
+function get_bloginfo() { return 'https://site.example'; }
+function add_query_arg($a, $url) { return $url . '?' . http_build_query($a); }
+// The API: every call is noted, $GLOBALS['fh_answer'] makes the answer as array(status, body, headers).
+function wp_remote_get($url, $args = array()) {
+    $path = (string) parse_url($url, PHP_URL_PATH);
+    $GLOBALS['fh_calls'][] = $path;
+    return $GLOBALS['fh_answer']($path, $url);
+}
+function wp_remote_retrieve_response_code($r) { return $r[0]; }
+function wp_remote_retrieve_body($r) { return json_encode($r[1]); }
+function wp_remote_retrieve_header($r, $h) { return isset($r[2][$h]) ? $r[2][$h] : ''; }
 function wp_get_attachment_url($id) { return 'https://site.example/wp-content/uploads/2026/12/clip.mp4'; }
 class FH_WPDB {
     public $posts = 'posts';
@@ -59,6 +82,8 @@ $GLOBALS['fh_posts'] = array();
 $GLOBALS['fh_locked'] = array();
 function delete_post_meta($id, $k) { unset($GLOBALS['fh_meta'][$id][$k]); }
 function remove_accents($s) { return $s; }
+function sanitize_text_field($s) { return trim((string) $s); }
+function get_posts($args) { return $GLOBALS['fh_pending']; }
 
 $fails = 0;
 function check($ok, $msg) { global $fails; echo ($ok ? 'ok   ' : 'FAIL ') . $msg . "\n"; $fails += $ok ? 0 : 1; }
@@ -128,6 +153,69 @@ check(filehost_offload_references(42) === 2, 'posts and a playlist still using t
 check(filehost_offload_references(4) === 1, 'the playlist holds other videos');
 check(strpos($GLOBALS['wpdb']->asked[2], 'wp-content\\\\/uploads') !== false, 'the address is also looked for as JSON writes it');
 
+// Title matcher: other scripts, titles that look like tags or years, episodes.
+check(filehost_normalize_title('Амели 2001 BDRip') === 'амели' || filehost_normalize_title('Амели 2001 BDRip') === 'Амели', 'Cyrillic kept');
+check(filehost_normalize_title('千と千尋の神隠し (2001)') === '千と千尋の神隠し', 'Japanese kept');
+check(filehost_normalize_title('Cam') === 'cam' && filehost_normalize_title('Cam.2018.1080p.WEBRip') === 'cam', '"Cam" survives');
+check(filehost_normalize_title('Dual (2022)') === 'dual', '"Dual" survives');
+check(filehost_normalize_title('1917') === '1917' && filehost_normalize_title('1917.2019.720p.BluRay') === '1917' && filehost_title_year('1917') === 0 && filehost_title_year('1917_2019') === 2019, '"1917" keeps its name');
+check(filehost_normalize_title('Blade.Runner.2049.2017.BluRay') === 'blade runner 2049', 'only the release year goes');
+check(filehost_normalize_title('The.Show.S01E02.Pilot.720p') === 'the show 1x2' && filehost_normalize_title('The Show: 1x2') === 'the show 1x2', 'S01E02 and 1x2 match');
+check(filehost_normalize_title('The Show 1x3') !== filehost_normalize_title('The Show S01E02'), 'other episodes do not');
+
+// DooPlay check: posts without a FileHost player are marked too, so they make room for the next ones.
+$GLOBALS['fh_options']['filehost_settings'] = array('api_key' => 'k1');
+$GLOBALS['fh_posts'] = array(8 => '');
+$GLOBALS['fh_meta'][8]['repeatable_fields'] = array(array('name' => 'Other', 'url' => 'https://other.example/e/x'));
+$GLOBALS['fh_calls'] = array();
+check(filehost_dooplay_check_batch(10) === 0 && get_post_meta(8, '_filehost_checked', true) > 0 && !$GLOBALS['fh_calls'], 'a post without a FileHost player is marked as checked');
+
+// The cron follows all imports with one call, files that are not videos end as failed.
+$GLOBALS['fh_template'] = 'twenty';
+$GLOBALS['fh_pending'] = array(20, 21, 22, 23);
+foreach ($GLOBALS['fh_pending'] as $id) { $GLOBALS['fh_meta'][$id]['_filehost_remote'] = 'ru' . $id; }
+$GLOBALS['fh_answer'] = static function () {
+    return array(200, array('status' => 200, 'result' => array(
+        array('file_code' => 'ru20', 'status' => 'finished', 'final_file_code' => 'vid20', 'final_type' => 'video'),
+        array('file_code' => 'ru21', 'status' => 'finished', 'final_file_code' => '', 'final_type' => 'file'),
+        array('file_code' => 'ru22', 'status' => 'error', 'error' => 'The link is gone.'),
+    )));
+};
+$GLOBALS['fh_calls'] = array();
+$GLOBALS['fh_cron']();
+check($GLOBALS['fh_calls'] === array('/api/urlupload/status'), 'one API call for four imports');
+check($GLOBALS['fh_meta'][20]['_filehost_status'] === 'ready' && $GLOBALS['fh_meta'][20]['_filehost_code'] === 'vid20', 'imported video is ready');
+check($GLOBALS['fh_meta'][21]['_filehost_status'] === 'error' && $GLOBALS['fh_meta'][21]['_filehost_error'] === 'This is a file, not a video.', 'a file that is not a video is failed with the reason');
+check($GLOBALS['fh_meta'][22]['_filehost_error'] === 'The link is gone.', 'the reason of a failed import is kept');
+check($GLOBALS['fh_meta'][23]['_filehost_status'] === 'error', 'a transfer removed from the list does not stay queued');
+
+// After a 429 nothing is sent until the named time is over.
+$GLOBALS['fh_answer'] = static function () { return array(429, array('status' => 429, 'msg' => 'Slow down.'), array('retry-after' => '120')); };
+$GLOBALS['fh_calls'] = array();
+$first = FileHost_API::instance()->remote_status(array('ru1'));
+$second = FileHost_API::instance()->account_info();
+check(count($GLOBALS['fh_calls']) === 1 && $second->get_error_data()['retry_after'] > 100, 'no call while the limit lasts');
+$GLOBALS['fh_transients'] = array();
+
+// Folders with subfolders, at most 10 calls, then from the cache.
+$GLOBALS['fh_answer'] = static function ($path, $url) {
+    parse_str((string) parse_url($url, PHP_URL_QUERY), $q);
+    $folders = empty($q['fld_id']) ? array(array('fld_id' => 'a', 'name' => 'Movies')) : ($q['fld_id'] === 'a' ? array(array('fld_id' => 'b', 'name' => '2024')) : array());
+    return array(200, array('status' => 200, 'result' => array('folders' => $folders)));
+};
+$GLOBALS['fh_calls'] = array();
+$tree = filehost_folder_tree();
+filehost_folder_tree();
+check(array_column($tree, 'name') === array('Movies', 'Movies / 2024') && count($GLOBALS['fh_calls']) === 3, 'subfolders listed once');
+
+// Who may use the account.
+check(filehost_capability('upload_files') === 'upload_files', 'by default each screen keeps its capability');
+$GLOBALS['fh_options']['filehost_settings']['min_role'] = 'edit_others_posts';
+$GLOBALS['fh_denied'] = array('edit_others_posts');
+check(!filehost_user_can('edit_posts') && filehost_capability('upload_files') === 'edit_others_posts', 'a lowest role closes the account to others');
+$GLOBALS['fh_denied'] = array();
+
+check(in_array('wp_ajax_filehost_remote_list', $GLOBALS['fh_hooks'], true), 'the list of imports is registered');
 check(in_array('wp_ajax_filehost_token', $GLOBALS['fh_hooks'], true) && in_array('wp_ajax_filehost_dp_add', $GLOBALS['fh_hooks'], true), 'AJAX actions registered');
 
 echo $fails ? "\n{$fails} failed\n" : "\nall passed\n";

@@ -123,6 +123,10 @@ if ( ! filehost_dooplay_active() ) {
 add_action(
 	'add_meta_boxes',
 	static function () {
+		if ( ! filehost_user_can( 'edit_posts' ) ) {
+			return;
+		}
+
 		foreach ( filehost_player_post_types() as $type ) {
 			add_meta_box( 'filehost-players', __( 'FileHost players', 'filehost-video' ), 'filehost_dooplay_meta_box', $type, 'side', 'high' );
 		}
@@ -158,31 +162,7 @@ function filehost_dooplay_meta_box( $post ) {
 	echo '<p><input type="text" class="widefat filehost-dp-label" placeholder="' . esc_attr__( 'Player name', 'filehost-video' ) . '" value="FileHost"></p>';
 	echo '<p><button type="button" class="button button-primary" data-filehost-dp-add>' . esc_html__( 'Add FileHost player', 'filehost-video' ) . '</button></p>';
 	echo '</div>';
-	?>
-	<script>
-	(function () {
-		var box = document.querySelector('.filehost-dp');
-		if (!box) { return; }
-		function call(action, params) {
-			var body = new URLSearchParams(Object.assign({ action: action, nonce: box.getAttribute('data-nonce'), post: box.getAttribute('data-post') }, params));
-			return fetch(box.getAttribute('data-ajax'), { method: 'POST', credentials: 'same-origin', body: body }).then(function (r) { return r.json(); });
-		}
-		function done(json) {
-			if (json && json.success) { box.querySelector('.filehost-dp-list').innerHTML = json.data.list; }
-			else if (json && json.data && json.data.message) { window.alert(json.data.message); }
-		}
-		box.addEventListener('click', function (e) {
-			if (e.target.matches('[data-filehost-dp-add]') && window.FileHostPicker) {
-				window.FileHostPicker.open(function (video) {
-					call('filehost_dp_add', { code: video.file_code, label: box.querySelector('.filehost-dp-label').value }).then(done);
-				});
-			}
-			var remove = e.target.getAttribute('data-filehost-dp-remove');
-			if (remove) { call('filehost_dp_remove', { code: remove }).then(done); }
-		});
-	}());
-	</script>
-	<?php
+	wp_enqueue_script( 'filehost-dooplay', FILEHOST_URL . 'assets/dooplay.js', array(), FILEHOST_VERSION, true );
 }
 
 function filehost_dooplay_list_html( $post_id ) {
@@ -236,10 +216,15 @@ add_action(
 add_action(
 	'save_post',
 	static function ( $post_id ) {
-		$nonce  = isset( $_POST['filehost_dp_nonce'] ) ? sanitize_text_field( wp_unslash( $_POST['filehost_dp_nonce'] ) ) : '';
+		$nonce = isset( $_POST['filehost_dp_nonce'] ) ? sanitize_text_field( wp_unslash( $_POST['filehost_dp_nonce'] ) ) : '';
+
+		if ( ! wp_verify_nonce( $nonce, 'filehost_dp_save' ) || wp_is_post_revision( $post_id ) || wp_is_post_autosave( $post_id ) || ! current_user_can( 'edit_post', $post_id ) ) {
+			return;
+		}
+
 		$opened = isset( $_POST['filehost_dp_opened'] ) ? (int) $_POST['filehost_dp_opened'] : 0;
 
-		if ( $opened <= 0 || wp_is_post_revision( $post_id ) || wp_is_post_autosave( $post_id ) || ! wp_verify_nonce( $nonce, 'filehost_dp_save' ) || ! current_user_can( 'edit_post', $post_id ) ) {
+		if ( $opened <= 0 ) {
 			return;
 		}
 
@@ -297,6 +282,8 @@ function filehost_dooplay_check_batch( $limit = 100 ) {
 	$key   = filehost_player_meta_key();
 	$types = filehost_player_post_types();
 	$in    = implode( ',', array_fill( 0, count( $types ), '%s' ) );
+	$ours  = '%' . $wpdb->esc_like( 'filehost.net/' ) . '%';
+	$own   = '%' . $wpdb->esc_like( (string) wp_parse_url( filehost_base_url(), PHP_URL_HOST ) ) . '%';
 	// phpcs:disable WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber -- $in holds only %s placeholders, one per post type; the values are passed to prepare().
 	$ids = $wpdb->get_col(
 		$wpdb->prepare(
@@ -307,7 +294,7 @@ function filehost_dooplay_check_batch( $limit = 100 ) {
            AND (m.meta_value LIKE %s OR m.meta_value LIKE %s)
          ORDER BY COALESCE(c.meta_value, 0) ASC
          LIMIT %d",
-			array_merge( array( $key ), $types, array( '%/e/%', '%/v/%', (int) $limit ) )
+			array_merge( array( $key ), $types, array( $ours, $own, (int) $limit ) )
 		)
 	);
 	// phpcs:enable
@@ -320,11 +307,7 @@ function filehost_dooplay_check_batch( $limit = 100 ) {
 		$all                  = array_merge( $all, $codes );
 	}
 
-	if ( ! $all ) {
-		return 0;
-	}
-
-	$statuses = FileHost_API::instance()->check( $all );
+	$statuses = $all ? FileHost_API::instance()->check( $all ) : array();
 
 	if ( is_wp_error( $statuses ) ) {
 		return 0;
@@ -378,25 +361,65 @@ function filehost_dooplay_check_batch( $limit = 100 ) {
 add_action(
 	'admin_menu',
 	static function () {
-		add_management_page( __( 'FileHost players', 'filehost-video' ), __( 'FileHost players', 'filehost-video' ), 'edit_posts', 'filehost-players', 'filehost_players_page' );
+		add_management_page( __( 'FileHost players', 'filehost-video' ), __( 'FileHost players', 'filehost-video' ), filehost_capability( 'edit_posts' ), 'filehost-players', 'filehost_players_page' );
 	}
 );
 
-/** Title as compared by the matcher: lower case, no file extension, release tags, punctuation or year. */
-function filehost_normalize_title( $title ) {
-	$t = strtolower( remove_accents( html_entity_decode( (string) $title, ENT_QUOTES, 'UTF-8' ) ) );
-	$t = preg_replace( '/\.(mp4|mkv|avi|mov|webm|m4v|ts|wmv|flv)$/', '', $t );
-	$t = preg_replace( '/[._]+/', ' ', $t );
-	$t = preg_replace( '/\b(2160p|1080p|720p|480p|360p|4k|uhd|hdr|x264|x265|h264|h265|hevc|aac|ac3|dts|bluray|blu ray|brrip|bdrip|webrip|web dl|webdl|hdrip|dvdrip|hdtv|cam|ts|proper|repack|extended|unrated|remastered|multi|dual|latino|subbed|dubbed|esp|eng)\b.*$/', '', $t );
-	$t = preg_replace( '/[\(\[]?\b(19|20)\d{2}\b[\)\]]?/', '', $t );
-	$t = preg_replace( '/[^a-z0-9]+/', ' ', $t );
+/**
+ * The release year in a title, as preg_match() with offsets gives it: the last year that has words before
+ * it, so that a title such as "1917" keeps its name.
+ */
+function filehost_title_year_match( $title ) {
+	preg_match_all( '/[\(\[]?\b((?:19|20)\d{2})\b[\)\]]?/u', $title, $all, PREG_SET_ORDER | PREG_OFFSET_CAPTURE );
 
-	return trim( preg_replace( '/\s+/', ' ', $t ) );
+	foreach ( array_reverse( (array) $all ) as $match ) {
+		if ( preg_match( '/[\p{L}\p{N}]/u', substr( $title, 0, $match[0][1] ) ) ) {
+			return $match;
+		}
+	}
+
+	return null;
+}
+
+/**
+ * Title as compared by the matcher: lower case, no file extension, punctuation or year, episodes as 1x2,
+ * and no release tags. Tags are only cut after a year or a resolution: "Cam" and "Dual" are titles too.
+ */
+function filehost_normalize_title( $title ) {
+	$t = remove_accents( html_entity_decode( (string) $title, ENT_QUOTES, 'UTF-8' ) );
+	$t = function_exists( 'mb_strtolower' ) ? mb_strtolower( $t, 'UTF-8' ) : strtolower( $t );
+	$t = (string) preg_replace( '/\.(mp4|mkv|avi|mov|webm|m4v|ts|wmv|flv)$/', '', $t );
+	$t = (string) preg_replace( '/[._]+/', ' ', $t );
+
+	$episode = '';
+
+	// S01E02 and 1x2: what follows is the episode's name and release tags.
+	if ( preg_match( '/^(.*?[\p{L}\p{N}].*?)\b(?:s(\d{1,2}) ?e(\d{1,3})|(\d{1,2})x(\d{1,3}))\b/u', $t, $m ) ) {
+		$t       = $m[1];
+		$episode = ' ' . ( isset( $m[4] ) ? (int) $m[4] . 'x' . (int) $m[5] : (int) $m[2] . 'x' . (int) $m[3] );
+	}
+
+	if ( preg_match( '/\b(2160p|1080p|720p|480p|360p|4k)\b/u', $t, $m, PREG_OFFSET_CAPTURE ) && preg_match( '/[\p{L}\p{N}]/u', substr( $t, 0, $m[0][1] ) ) ) {
+		$t = substr( $t, 0, $m[0][1] );
+	}
+
+	$year = filehost_title_year_match( $t );
+
+	if ( $year ) {
+		$tags = 'uhd|hdr|x264|x265|h264|h265|hevc|aac|ac3|dts|bluray|blu ray|brrip|bdrip|webrip|web dl|webdl|hdrip|dvdrip|hdtv|cam|ts|proper|repack|extended|unrated|remastered|multi|dual|latino|subbed|dubbed|esp|eng';
+		$tail = substr( $t, $year[0][1] + strlen( $year[0][0] ) );
+		$t    = substr( $t, 0, $year[0][1] ) . ' ' . preg_replace( '/\b(' . $tags . ')\b.*$/u', '', $tail );
+	}
+
+	// \p{M} keeps the vowel signs of scripts such as Thai and Hindi.
+	return trim( (string) preg_replace( '/[^\p{L}\p{M}\p{N}]+/u', ' ', $t ) ) . $episode;
 }
 
 /** Year in a title, 0 without one. */
 function filehost_title_year( $title ) {
-	return preg_match( '/\b(19\d{2}|20\d{2})\b/', (string) $title, $m ) ? (int) $m[1] : 0;
+	$match = filehost_title_year_match( (string) preg_replace( '/[._]+/', ' ', (string) $title ) );
+
+	return $match ? (int) $match[1][0] : 0;
 }
 
 function filehost_players_page() {
@@ -415,10 +438,14 @@ function filehost_players_page() {
 }
 
 function filehost_players_match_tab() {
-	if ( isset( $_POST['filehost_match'] ) && check_admin_referer( 'filehost_match' ) && current_user_can( 'edit_posts' ) ) {
+	if ( isset( $_POST['filehost_match'] ) && check_admin_referer( 'filehost_match' ) && filehost_user_can( 'edit_posts' ) ) {
 		$added = 0;
+		// The script sends all pairs in one field: PHP drops what comes after max_input_vars fields.
+		$pairs = isset( $_POST['pairs'] )
+			? explode( ',', sanitize_text_field( wp_unslash( $_POST['pairs'] ) ) )
+			: array_map( 'sanitize_text_field', (array) ( isset( $_POST['pair'] ) ? wp_unslash( $_POST['pair'] ) : array() ) );
 
-		foreach ( (array) ( isset( $_POST['pair'] ) ? wp_unslash( $_POST['pair'] ) : array() ) as $pair ) {
+		foreach ( $pairs as $pair ) {
 			list($post_id, $code) = array_pad( explode( ':', (string) $pair, 2 ), 2, '' );
 			$post_id              = (int) $post_id;
 			$code                 = preg_replace( '/[^A-Za-z0-9_-]/', '', $code );
@@ -432,13 +459,14 @@ function filehost_players_match_tab() {
 	}
 
 	$folder  = isset( $_GET['folder'] ) ? sanitize_text_field( wp_unslash( $_GET['folder'] ) ) : '';
-	$folders = FileHost_API::instance()->folders( '' );
+	$folders = filehost_folder_tree();
+	wp_enqueue_script( 'filehost-dooplay', FILEHOST_URL . 'assets/dooplay.js', array(), FILEHOST_VERSION, true );
 	?>
 	<form method="get" class="filehost-bar" style="margin-top:16px">
 		<input type="hidden" name="page" value="filehost-players">
 		<select name="folder">
 			<option value=""><?php esc_html_e( 'All videos', 'filehost-video' ); ?></option>
-			<?php foreach ( ( is_array( $folders ) && isset( $folders['folders'] ) ? $folders['folders'] : array() ) as $f ) : ?>
+			<?php foreach ( ( is_wp_error( $folders ) ? array() : $folders ) as $f ) : ?>
 				<option value="<?php echo esc_attr( $f['fld_id'] ); ?>" <?php selected( $folder, $f['fld_id'] ); ?>><?php echo esc_html( $f['name'] ); ?></option>
 			<?php endforeach; ?>
 		</select>
@@ -450,6 +478,7 @@ function filehost_players_match_tab() {
 	}
 
 	$videos = array();
+	$cut    = false;
 
 	for ( $page = 1; $page <= 20; $page++ ) {
 		$list = FileHost_API::instance()->files( $folder, $page, 100 );
@@ -465,6 +494,8 @@ function filehost_players_match_tab() {
 		if ( $page >= (int) $list['total_pages'] ) {
 			break;
 		}
+
+		$cut = $page === 20;
 	}
 
 	$index = array();
@@ -509,11 +540,14 @@ function filehost_players_match_tab() {
 		}
 	}
 	?>
-	<form method="post">
+	<?php if ( $cut ) : ?>
+		<div class="notice notice-warning"><p><?php echo esc_html( sprintf( /* translators: %d: number of videos */ __( 'Only the newest %d videos were compared. Choose a folder for the others.', 'filehost-video' ), count( $videos ) ) ); ?></p></div>
+	<?php endif; ?>
+	<form method="post" class="filehost-match">
 		<?php wp_nonce_field( 'filehost_match' ); ?>
 		<p><label><?php esc_html_e( 'Player name', 'filehost-video' ); ?> <input type="text" name="label" value="FileHost"></label></p>
 		<table class="wp-list-table widefat striped filehost-table">
-			<thead><tr><td class="check-column"><input type="checkbox" onclick="document.querySelectorAll('.filehost-pair').forEach(function(c){c.checked=this.checked}.bind(this))"></td><th><?php esc_html_e( 'Post', 'filehost-video' ); ?></th><th><?php esc_html_e( 'FileHost video', 'filehost-video' ); ?></th></tr></thead>
+			<thead><tr><td class="check-column"><input type="checkbox" class="filehost-pairs-all" aria-label="<?php esc_attr_e( 'Select all', 'filehost-video' ); ?>" checked></td><th><?php esc_html_e( 'Post', 'filehost-video' ); ?></th><th><?php esc_html_e( 'FileHost video', 'filehost-video' ); ?></th></tr></thead>
 			<tbody>
 			<?php if ( ! $rows ) : ?>
 				<tr><td colspan="3"><?php esc_html_e( 'No new matches.', 'filehost-video' ); ?></td></tr>
@@ -535,7 +569,7 @@ function filehost_players_match_tab() {
 }
 
 function filehost_players_dead_tab() {
-	if ( isset( $_POST['filehost_dead'] ) && check_admin_referer( 'filehost_dead' ) && current_user_can( 'edit_posts' ) ) {
+	if ( isset( $_POST['filehost_dead'] ) && check_admin_referer( 'filehost_dead' ) && filehost_user_can( 'edit_posts' ) ) {
 		if ( $_POST['filehost_dead'] === 'check' ) {
 			$found = filehost_dooplay_check_batch( 500 );
 			echo '<div class="notice notice-info"><p>' . esc_html( sprintf( /* translators: %d: number of posts */ __( 'Checked. Posts with gone videos: %d', 'filehost-video' ), $found ) ) . '</p></div>';

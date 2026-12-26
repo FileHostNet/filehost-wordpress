@@ -8,7 +8,7 @@
  * 2. On your page:
  *      <div data-filehost-uploader data-token-url="/filehost-token.php"></div>
  *      <script src="https://filehost.net/assets/js/filehost-uploader.js" defer></script>
- *    Finished uploads fire a "filehost:uploaded" event on that element: event.detail = {code, watch_url, embed_url}.
+ *    Finished uploads fire a "filehost:uploaded" event on that element: event.detail = {code, kind, watch_url, embed_url}.
  * Or from your own code: FileHostUploader.upload(file, {token, uploadUrl, onProgress}).then(function (video) {...}).
  */
 (function (root) {
@@ -17,8 +17,49 @@
     var PARALLEL = 3;
     var PARALLEL_MAX = 8;
     var RETRIES = 6;
+    var FILES = 2;                  // files sent at once, the others wait
+    var UNANSWERED = 2;             // chunks without an answer before the fallback address is used
+    var FINISH_MS = 15 * 60000;     // how long a finished upload is asked for its result
 
-    function request(method, url, token, body, headers, onSent) {
+    var MESSAGES = {
+        label: 'Drop videos here or click to choose',
+        waiting: 'Waiting',
+        waitingQueue: 'Waiting for the encoding queue',
+        uploading: 'Uploading {percent}% of {size}',
+        finishing: 'Finishing',
+        done: 'Done',
+        failed: 'Failed: {message}',
+        canceled: 'Canceled',
+        cancel: 'Cancel',
+        retry: 'Retry',
+        cancelFile: 'Cancel {name}',
+        retryFile: 'Retry {name}',
+        notAccepted: 'This type of file is not accepted.',
+        missingToken: 'Missing upload token.',
+        noToken: 'No upload token.',
+        tokenNotJson: 'The token address did not answer with JSON.',
+        startFailed: 'The upload could not start.',
+        uploadFailed: 'Upload failed.',
+        connectionLost: 'Connection lost.',
+        unconfirmed: 'Not confirmed yet. Retry asks again.'
+    };
+
+    function texts(own) {
+        var out = {};
+
+        [MESSAGES, own || {}].forEach(function (from) {
+            Object.keys(from).forEach(function (k) { out[k] = String(from[k]); });
+        });
+
+        return out;
+    }
+
+    function fill(text, values) {
+        return text.replace(/\{(\w+)\}/g, function (all, k) { return values[k] !== undefined ? values[k] : all; });
+    }
+
+    // open: a list the request is in while it runs, so that it can be aborted.
+    function request(method, url, token, body, headers, onSent, open) {
         return new Promise(function (resolve, reject) {
             var xhr = new XMLHttpRequest();
             xhr.open(method, url);
@@ -34,15 +75,28 @@
             }
 
             Object.keys(headers || {}).forEach(function (name) { xhr.setRequestHeader(name, headers[name]); });
+
+            function done() {
+                if (open && open.indexOf(xhr) !== -1) {
+                    open.splice(open.indexOf(xhr), 1);
+                }
+            }
+
             xhr.onload = function () {
                 var json = {};
+                done();
 
                 try { json = JSON.parse(xhr.responseText) || {}; } catch (e) { /* not JSON */ }
 
                 resolve({ status: xhr.status, json: json });
             };
-            xhr.onerror = function () { resolve({ status: 0, json: {} }); };
-            xhr.onabort = function () { reject(new Error('aborted')); };
+            xhr.onerror = function () { done(); resolve({ status: 0, json: {} }); };
+            xhr.onabort = function () { done(); reject(new Error('aborted')); };
+
+            if (open) {
+                open.push(xhr);
+            }
+
             xhr.send(body === undefined ? null : body);
         });
     }
@@ -51,113 +105,292 @@
         return status === 0 || status === 408 || status === 429 || (status >= 500 && status !== 507);
     }
 
-    function wait(ms) {
-        return new Promise(function (resolve) { setTimeout(resolve, ms); });
+    // No answer of the server itself: the address may be out of reach.
+    function unanswered(status) {
+        return status === 0 || (status >= 502 && status <= 504) || (status >= 520 && status <= 524);
     }
 
     function fail(res, fallback) {
-        return new Error((res && res.json && (res.json.message || res.json.msg)) || fallback || 'Upload failed.');
+        return new Error((res.json && (res.json.message || res.json.msg)) || fallback);
+    }
+
+    function canceled(text) {
+        var error = new Error(text.canceled);
+        error.name = 'AbortError';
+
+        return error;
+    }
+
+    /* ---- Queue: a few files at once, over all elements and calls ---- */
+
+    var running = 0;
+    var queued = [];
+    var pending = 0;
+
+    function warnLeave(e) {
+        e.preventDefault();
+        e.returnValue = '';
+    }
+
+    function countPending(step) {
+        pending += step;
+
+        if (root.addEventListener) {
+            if (pending === 1 && step === 1) {
+                root.addEventListener('beforeunload', warnLeave);
+            } else if (!pending) {
+                root.removeEventListener('beforeunload', warnLeave);
+            }
+        }
+    }
+
+    function nextFile() {
+        while (running < FILES && queued.length) {
+            running++;
+            queued.shift()();
+        }
     }
 
     /**
-     * Uploads one file. options: token (required), uploadUrl (from the token answer), title,
-     * onProgress(sentBytes, totalBytes). Resolves {code, watch_url, embed_url}.
+     * Uploads one file. options: token, or getToken() resolving the token answer (also asked once more
+     * when the token expired before the start), uploadUrl (from the token answer), title, signal
+     * (AbortSignal), messages, onProgress(sentBytes, totalBytes),
+     * onState('waiting' | 'uploading' | 'finishing'). Resolves {code, kind, watch_url, embed_url}.
      */
     function upload(file, options) {
         options = options || {};
+        var text = texts(options.messages);
+        var signal = options.signal;
+        // What a later call for the same file needs to ask for a result that was not confirmed.
+        var keep = options.keep || {};
         var token = options.token;
         var base = String(options.uploadUrl || 'https://api.filehost.net/uploads/chunked').replace(/\/+$/, '');
-        var origin = base.replace(/^(https?:\/\/[^/]+).*$/, '$1');
         var total = file.size;
-        var sent = {};
-        var moving = {};
-        var started = Date.now();
 
-        if (!token) {
-            return Promise.reject(new Error('Missing upload token.'));
+        if (!token && !options.getToken) {
+            return Promise.reject(new Error(text.missingToken));
         }
 
-        function sentBytes() {
-            var done = 0;
-            Object.keys(sent).forEach(function (k) { done += sent[k]; });
-            Object.keys(moving).forEach(function (k) { done += moving[k]; });
-            return Math.min(done, total);
+        if (signal && signal.aborted) {
+            return Promise.reject(canceled(text));
         }
 
-        function progress() {
-            if (options.onProgress) {
-                options.onProgress(sentBytes(), total);
-            }
-        }
+        return new Promise(function (resolve, reject) {
+            var over = false;
+            var slot = false;
+            var open = [];
+            var timers = [];
+            var sent = {};
+            var moving = {};
+            var resumed = 0;
 
-        return request('POST', base, token, JSON.stringify({ name: file.name, size: total, modified: file.lastModified || 0, title: options.title || '' }), { 'Content-Type': 'application/json' }).then(function (start) {
-            var up = start.json;
-
-            if ((start.status !== 200 && start.status !== 201) || up.status !== 'ok') {
-                throw fail(start, 'The upload could not start.');
+            function state(name, info) {
+                if (!over && options.onState) {
+                    options.onState(name, info || {});
+                }
             }
 
-            // One URL for every chunk of the upload (index in X-Chunk-Index): the browser asks the
-            // CORS preflight once per upload, not before every chunk.
-            function sendChunk(index, attempt, onSent) {
-                var from = index * up.chunk_bytes;
-                var part = file.slice(from, Math.min(total, from + up.chunk_bytes));
-                var direct = up.chunk_url && up.chunk_token;
-                var url = direct ? up.chunk_url + 'chunk' : base + '/' + up.upload_id + '/chunk';
-                var headers = { 'Content-Type': 'application/octet-stream', 'X-Chunk-Index': String(index) };
-
-                if (direct) {
-                    headers['X-Upload-Token'] = up.chunk_token;
+            function end(settle, value) {
+                if (over) {
+                    return;
                 }
 
-                return request('POST', url, direct ? null : token, part, headers, function (loaded) {
-                    moving[index] = loaded;
-                    progress();
+                over = true;
+                timers.forEach(clearTimeout);
+                open.slice().forEach(function (xhr) { xhr.abort(); });
 
-                    if (onSent) {
-                        onSent();
+                if (signal) {
+                    signal.removeEventListener('abort', abort);
+                }
+
+                if (queued.indexOf(begin) !== -1) {
+                    queued.splice(queued.indexOf(begin), 1);
+                }
+
+                countPending(-1);
+
+                if (slot) {
+                    running--;
+                    nextFile();
+                }
+
+                settle(value);
+            }
+
+            function free(id) {
+                request('POST', base + '/' + id + '/cancel', token).catch(function () {});
+            }
+
+            // Once the whole file is handed over it gets saved: nothing left to cancel then.
+            function abort() {
+                if (keep.finishing) {
+                    return;
+                }
+
+                var up = keep.up;
+                delete keep.up;
+                end(reject, canceled(text));
+
+                if (up) {
+                    free(up.upload_id);
+                }
+            }
+
+            function delay(ms) {
+                return new Promise(function (done) { timers.push(setTimeout(done, ms)); });
+            }
+
+            // Never settles: for work that goes on after the upload has ended.
+            function never() {
+                return new Promise(function () {});
+            }
+
+            function renew() {
+                return Promise.resolve(options.getToken()).then(function (data) {
+                    token = data && data.token;
+
+                    if (!token) {
+                        throw new Error(text.noToken);
                     }
-                }).then(function (res) {
-                    delete moving[index];
 
-                    if (res.status === 200) {
-                        sent[index] = part.size;
-                        progress();
+                    if (data.upload_url) {
+                        base = String(data.upload_url).replace(/\/+$/, '');
+                    }
+                });
+            }
+
+            function start(renewed) {
+                var body = JSON.stringify({ name: file.name, size: total, modified: file.lastModified || 0, title: options.title || '' });
+
+                // Not in "open": an answer that comes after a cancel still names the upload to free.
+                return request('POST', base, token, body, { 'Content-Type': 'application/json' }).then(function (res) {
+                    var up = res.json;
+                    var started = (res.status === 200 || res.status === 201) && up.status === 'ok';
+
+                    if (over) {
+                        if (started) {
+                            free(up.upload_id);
+                        }
+
+                        return never();
+                    }
+
+                    if (started) {
+                        keep.up = up;
+                        keep.fallback = false;
                         return;
                     }
 
-                    if (retryable(res.status) && attempt < RETRIES) {
-                        return wait(Math.min(30000, 1000 * Math.pow(2, attempt))).then(function () { return sendChunk(index, attempt + 1, onSent); });
+                    // The account's encoding queue is full: not an error, asked again until there is room.
+                    if (res.status === 429 && up.status === 'wait') {
+                        state('waiting', { reason: 'queue', message: up.message || '' });
+
+                        return delay((Number(up.retry_after) || 60) * 1000).then(function () { return start(false); });
                     }
 
-                    throw fail(res);
+                    if (res.status === 401 && options.getToken && !renewed) {
+                        return renew().then(function () { return start(true); });
+                    }
+
+                    throw fail(res, res.status ? text.startFailed : text.connectionLost);
                 });
+            }
+
+            function sentBytes() {
+                var done = resumed;
+                Object.keys(sent).forEach(function (k) { done += sent[k]; });
+                Object.keys(moving).forEach(function (k) { done += moving[k]; });
+                return Math.min(done, total);
+            }
+
+            function progress() {
+                if (!over && options.onProgress) {
+                    options.onProgress(sentBytes(), total);
+                }
             }
 
             // Chunks in flight: the first alone until it is under way (its preflight answered and
             // cached), then 3, more on a fast line (about 3 s of sending queued, at most 8) so the
             // pause after each chunk never leaves the line idle.
             function pool(indexes) {
+                var up = keep.up;
                 var queue = indexes.slice();
+                var chunks = [];
                 var active = 0;
                 var underway = false;
+                var failed = false;
+                var misses = 0;
+                var started = Date.now();
+                var before = sentBytes();
 
-                return new Promise(function (resolve, reject) {
-                    var failed = false;
+                state('uploading');
+                progress();
 
+                // One URL for every chunk of the upload (index in X-Chunk-Index): the browser asks the
+                // CORS preflight once per upload, not before every chunk.
+                function sendChunk(index, attempt, onSent) {
+                    var from = index * up.chunk_bytes;
+                    var part = file.slice(from, Math.min(total, from + up.chunk_bytes));
+                    var direct = up.chunk_url && up.chunk_token;
+                    var other = direct && keep.fallback;
+                    var url = direct ? (other ? up.chunk_url_fallback : up.chunk_url) + 'chunk' : base + '/' + up.upload_id + '/chunk';
+                    var headers = { 'Content-Type': 'application/octet-stream', 'X-Chunk-Index': String(index) };
+
+                    if (direct) {
+                        headers['X-Upload-Token'] = up.chunk_token;
+                    }
+
+                    var answer = request('POST', url, direct ? null : token, part, headers, function (loaded) {
+                        moving[index] = loaded;
+                        progress();
+
+                        if (onSent) {
+                            onSent();
+                        }
+                    }, open);
+                    // Also listed for this pool, so that a failed chunk can stop the others of it.
+                    var xhr = open[open.length - 1];
+                    chunks.push(xhr);
+
+                    return answer.then(function (res) {
+                        chunks.splice(chunks.indexOf(xhr), 1);
+                        delete moving[index];
+
+                        if (res.status === 200) {
+                            misses = other ? misses : 0;
+                            sent[index] = part.size;
+                            progress();
+                            return;
+                        }
+
+                        if (direct && !other && up.chunk_url_fallback && unanswered(res.status) && ++misses >= UNANSWERED) {
+                            keep.fallback = true;
+                        }
+
+                        if (retryable(res.status) && attempt < RETRIES) {
+                            return delay(Math.min(30000, 1000 * Math.pow(2, attempt))).then(function () {
+                                return failed ? null : sendChunk(index, attempt + 1, onSent);
+                            });
+                        }
+
+                        throw fail(res, res.status ? text.uploadFailed : text.connectionLost);
+                    });
+                }
+
+                return new Promise(function (done, stop) {
                     function target() {
                         if (!underway) {
                             return 1;
                         }
 
                         var seconds = Math.max(0.5, (Date.now() - started) / 1000);
-                        var ahead = Math.ceil((sentBytes() / seconds) * 3 / up.chunk_bytes);
+                        var ahead = Math.ceil(((sentBytes() - before) / seconds) * 3 / up.chunk_bytes);
 
                         return Math.max(PARALLEL, Math.min(PARALLEL_MAX, ahead + 2));
                     }
 
-                    function fill() {
-                        if (failed) {
+                    function next() {
+                        if (failed || over) {
                             return;
                         }
 
@@ -165,76 +398,220 @@
                             active++;
                             sendChunk(queue.shift(), 0, function () {
                                 underway = true;
-                                fill();
+                                next();
                             }).then(function () {
                                 active--;
                                 underway = true;
-                                fill();
+                                next();
                             }, function (error) {
+                                if (failed) {
+                                    return;
+                                }
+
+                                // One chunk failed for good: the others of this file stop too.
                                 failed = true;
-                                reject(error);
+                                chunks.slice().forEach(function (xhr) { xhr.abort(); });
+                                moving = {};
+                                stop(error);
                             });
                         }
 
                         if (!active && !queue.length) {
-                            resolve();
+                            done();
                         }
                     }
 
-                    fill();
+                    next();
                 });
             }
 
-            function complete(round) {
-                return request('POST', base + '/' + up.upload_id + '/complete', token).then(function (res) {
-                    if ((res.status === 200 || res.status === 201) && res.json.status === 'ok') {
-                        var code = res.json.code || (res.json.video && res.json.video.public_id) || (res.json.file && res.json.file.id) || '';
+            function result(json) {
+                // The pages are on the site, not on the API host.
+                var site = base.replace(/^(https?:\/\/[^/]+).*$/, '$1').replace('//api.', '//');
+                var video = json.video || {};
+                var plain = json.file || {};
+                var code = json.code || video.public_id || plain.id || '';
 
+                if (json.kind === 'file' || (!json.video && json.file)) {
+                    return { code: code, kind: 'file', watch_url: plain.url || site + '/f/' + code, embed_url: '' };
+                }
+
+                return { code: code, kind: 'video', watch_url: video.watch_url || site + '/v/' + code, embed_url: video.embed_url || site + '/e/' + code };
+            }
+
+            // The server may still be at work when the answer is lost: asking again is safe (a finished
+            // upload answers the same again), so a saved file is not shown as failed.
+            function complete(round, since, errors) {
+                keep.finishing = true;
+                state('finishing');
+
+                return request('POST', base + '/' + keep.up.upload_id + '/complete', token, undefined, null, null, open).then(function (res) {
+                    var status = res.status;
+
+                    if ((status === 200 || status === 201) && res.json.status === 'ok') {
                         if (options.onProgress) {
                             options.onProgress(total, total);
                         }
 
-                        return {
-                            code: code,
-                            watch_url: (res.json.video && res.json.video.watch_url) || origin + '/v/' + code,
-                            embed_url: (res.json.video && res.json.video.embed_url) || origin + '/e/' + code
-                        };
+                        delete keep.up;
+                        keep.finishing = false;
+
+                        return result(res.json);
                     }
 
-                    if (res.status === 409 && res.json.missing && res.json.missing.length && round < 3) {
-                        return pool(res.json.missing).then(function () { return complete(round + 1); });
+                    if (status === 409 && res.json.missing && res.json.missing.length && round < 3) {
+                        keep.finishing = false;
+                        sent = {};
+                        resumed = Number(res.json.received_bytes) || 0;
+
+                        return pool(res.json.missing).then(function () { return complete(round + 1, since, errors); });
                     }
 
-                    throw fail(res);
+                    errors += status === 500 ? 1 : 0;
+
+                    if (unanswered(status) || status === 408 || status === 429 || (status === 500 && errors <= 3)
+                        || (status === 409 && res.json.state === 'finishing')) {
+                        if (Date.now() - since > FINISH_MS) {
+                            // Kept: the next call asks again instead of sending the file a second time.
+                            throw new Error(text.unconfirmed);
+                        }
+
+                        return delay((Number(res.json.retry_after) || 5) * 1000).then(function () { return complete(round, since, errors); });
+                    }
+
+                    delete keep.up;
+                    keep.finishing = false;
+                    throw fail(res, text.uploadFailed);
                 });
             }
 
-            return pool(up.missing || []).then(function () { return complete(0); });
+            function send() {
+                if (over) {
+                    return never();
+                }
+
+                if (keep.up && keep.finishing) {
+                    return complete(0, Date.now(), 0);
+                }
+
+                state('uploading');
+
+                return start(false).then(function () {
+                    resumed = Number(keep.up.received_bytes) || 0;
+
+                    return pool(keep.up.missing || []).then(function () { return complete(0, Date.now(), 0); });
+                });
+            }
+
+            function begin() {
+                slot = true;
+                (token ? Promise.resolve() : renew()).then(send).then(function (value) {
+                    end(resolve, value);
+                }, function (error) {
+                    end(reject, error);
+                });
+            }
+
+            countPending(1);
+
+            if (signal) {
+                signal.addEventListener('abort', abort);
+            }
+
+            state('waiting', { reason: 'files' });
+            queued.push(begin);
+            nextFile();
         });
     }
 
     /* ---- Drop-in element ---- */
 
-    var CSS = '.fhu{border:1px dashed #5b6070;border-radius:4px;padding:20px;text-align:center;font:14px/1.4 system-ui,sans-serif;color:inherit;cursor:pointer}'
-        + '.fhu.is-over{border-color:#4a7dff;background:rgba(74,125,255,.08)}.fhu input{display:none}.fhu__list{margin-top:10px;text-align:left}'
-        + '.fhu__item{margin-top:8px}.fhu__bar{height:6px;border-radius:4px;background:rgba(127,127,127,.25);overflow:hidden;margin-top:4px}'
-        + '.fhu__bar i{display:block;height:100%;width:0;background:#4a7dff}.fhu__item.is-error{color:#e5534b}.fhu__item a{color:#4a7dff}';
+    var CSS = '.fhu{font:14px/1.4 system-ui,sans-serif;color:inherit;text-align:start}'
+        + '.fhu__pick{display:block;width:100%;box-sizing:border-box;margin:0;border:1px dashed #5b6070;border-radius:4px;padding:20px;background:transparent;color:inherit;font:inherit;text-align:center;cursor:pointer}'
+        + '.fhu__pick:focus-visible,.fhu__btn:focus-visible,.fhu__name a:focus-visible{outline:2px solid #4a7dff;outline-offset:2px}'
+        + '.fhu.is-over .fhu__pick{border-color:#4a7dff;background:rgba(74,125,255,.08)}.fhu input[type=file]{display:none}'
+        + '.fhu__list{list-style:none;margin:10px 0 0;padding:0}.fhu__item{display:flex;flex-wrap:wrap;align-items:center;column-gap:10px;margin:8px 0 0}'
+        + '.fhu__name{flex:1 1 40%;min-width:0;overflow-wrap:anywhere}.fhu__name a{color:#4a7dff}'
+        + '.fhu__bar{flex:1 0 100%;height:6px;border-radius:4px;background:rgba(127,127,127,.25);overflow:hidden;margin-top:4px}'
+        + '.fhu__bar i{display:block;height:100%;width:0;background:#4a7dff}.fhu__item.is-error .fhu__status{color:#e5534b}'
+        + '.fhu__btn{margin:0;padding:2px 10px;border:1px solid #5b6070;border-radius:4px;background:transparent;color:inherit;font:inherit;cursor:pointer}'
+        + '.fhu__item [hidden]{display:none}'
+        + '.fhu__live{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}';
 
-    function getToken(url) {
+    // Extensions FileHost.net takes as video: some systems give .mkv, .ts and others no video type.
+    var VIDEO = /\.(3gp|asf|avi|divx|flv|m2ts|m2v|m4v|mkv|mov|mp4|mpe?g|mts|mxf|ogg|ogv|qt|rm|rmvb|ts|vob|webm|wmv|xvid)$/;
+
+    function accepted(file, accept) {
+        var name = String(file.name).toLowerCase();
+        var type = String(file.type || '').toLowerCase();
+        var rules = String(accept).toLowerCase().split(',').map(function (r) { return r.trim(); }).filter(Boolean);
+
+        return !rules.length || rules.some(function (rule) {
+            if (rule === '*' || rule === '*/*') {
+                return true;
+            }
+
+            if (rule.charAt(0) === '.') {
+                return name.slice(-rule.length) === rule;
+            }
+
+            if (rule.slice(-2) === '/*') {
+                return type.indexOf(rule.slice(0, -1)) === 0 || (rule === 'video/*' && VIDEO.test(name));
+            }
+
+            return type === rule;
+        });
+    }
+
+    function sizeText(bytes) {
+        var units = ['B', 'KB', 'MB', 'GB', 'TB'];
+        var i = 0;
+
+        while (bytes >= 1024 && i < units.length - 1) {
+            bytes /= 1024;
+            i++;
+        }
+
+        return bytes.toLocaleString(undefined, { maximumFractionDigits: 1 }) + ' ' + units[i];
+    }
+
+    function getToken(url, text) {
         return fetch(url, { credentials: 'same-origin', headers: { 'Accept': 'application/json' } }).then(function (r) {
-            return r.json();
-        }).then(function (json) {
+            return r.text();
+        }, function () {
+            throw new Error(text.connectionLost);
+        }).then(function (body) {
+            var json;
+
+            try {
+                json = JSON.parse(body);
+            } catch (e) {
+                throw new Error(text.tokenNotJson);
+            }
+
             var data = json && json.result ? json.result : json;
 
             if (!data || !data.token) {
-                throw new Error('No upload token.');
+                throw new Error((json && (json.error || json.msg)) || text.noToken);
             }
 
             return data;
         });
     }
 
-    function mount(el) {
+    function make(tag, className, content) {
+        var node = document.createElement(tag);
+        node.className = className;
+
+        if (content !== undefined) {
+            node.textContent = content;
+        }
+
+        return node;
+    }
+
+    /** options.messages replaces texts, as does the JSON in data-messages. */
+    function mount(el, options) {
         if (el.getAttribute('data-filehost-ready')) {
             return;
         }
@@ -248,53 +625,179 @@
             document.head.appendChild(style);
         }
 
-        var zone = document.createElement('label');
-        zone.className = 'fhu';
-        zone.innerHTML = '<input type="file" accept="video/*" multiple><span class="fhu__label"></span><div class="fhu__list"></div>';
-        zone.querySelector('.fhu__label').textContent = el.getAttribute('data-label') || 'Drop videos here or click to choose';
+        var own = {};
+
+        try { own = JSON.parse(el.getAttribute('data-messages') || '{}') || {}; } catch (e) { /* not JSON: the built-in texts */ }
+
+        if (el.getAttribute('data-label')) {
+            own.label = el.getAttribute('data-label');
+        }
+
+        Object.keys((options && options.messages) || {}).forEach(function (k) { own[k] = options.messages[k]; });
+        var text = texts(own);
+        var accept = el.hasAttribute('data-accept') ? el.getAttribute('data-accept') : 'video/*';
+
+        var zone = make('div', 'fhu');
+        var pick = make('button', 'fhu__pick', text.label);
+        pick.type = 'button';
+        var input = document.createElement('input');
+        input.type = 'file';
+        input.multiple = true;
+        input.accept = accept;
+        var list = make('ul', 'fhu__list');
+        var live = make('div', 'fhu__live');
+        live.setAttribute('role', 'status');
+        live.setAttribute('aria-live', 'polite');
+        [pick, input, list, live].forEach(function (node) { zone.appendChild(node); });
         el.appendChild(zone);
-        var input = zone.querySelector('input');
-        var list = zone.querySelector('.fhu__list');
 
-        function start(files) {
-            Array.prototype.forEach.call(files, function (file) {
-                var item = document.createElement('div');
-                item.className = 'fhu__item';
-                item.innerHTML = '<span class="fhu__name"></span><div class="fhu__bar"><i></i></div>';
-                item.querySelector('.fhu__name').textContent = file.name;
-                list.appendChild(item);
-                var bar = item.querySelector('i');
+        function add(file) {
+            var item = make('li', 'fhu__item');
+            var name = make('span', 'fhu__name');
+            var status = make('span', 'fhu__status');
+            var cancel = make('button', 'fhu__btn fhu__cancel', text.cancel);
+            var retry = make('button', 'fhu__btn fhu__retry', text.retry);
+            var bar = make('div', 'fhu__bar');
+            var fillBar = document.createElement('i');
+            var keep = {};
+            var controller = null;
+            var said = '';
 
-                getToken(el.getAttribute('data-token-url')).then(function (data) {
-                    return upload(file, {
-                        token: data.token,
-                        uploadUrl: data.upload_url,
-                        onProgress: function (done, all) { bar.style.width = (all ? Math.round(done * 100 / all) : 0) + '%'; }
-                    });
+            name.appendChild(make('bdi', '', file.name));
+            cancel.type = retry.type = 'button';
+            cancel.hidden = retry.hidden = true;
+            cancel.setAttribute('aria-label', fill(text.cancelFile, { name: file.name }));
+            retry.setAttribute('aria-label', fill(text.retryFile, { name: file.name }));
+            bar.setAttribute('role', 'progressbar');
+            bar.setAttribute('aria-label', file.name);
+            bar.setAttribute('aria-valuemin', '0');
+            bar.setAttribute('aria-valuemax', '100');
+            bar.appendChild(fillBar);
+            [name, status, cancel, retry, bar].forEach(function (node) { item.appendChild(node); });
+            list.appendChild(item);
+
+            function percent(value) {
+                fillBar.style.width = value + '%';
+                bar.setAttribute('aria-valuenow', String(value));
+            }
+
+            // Screen readers hear each change of state once, not every percent.
+            function show(key, message, spoken) {
+                status.textContent = message;
+                item.setAttribute('data-state', key);
+
+                if (said !== key) {
+                    said = key;
+                    live.textContent = file.name + ': ' + (spoken || message);
+                }
+            }
+
+            // A button that goes away hands its focus on.
+            function buttons(canCancel, canRetry) {
+                var had = document.activeElement === cancel || document.activeElement === retry;
+                cancel.hidden = !canCancel;
+                retry.hidden = !canRetry;
+
+                if (had) {
+                    (canCancel ? cancel : canRetry ? retry : pick).focus();
+                }
+            }
+
+            function failed(message, again) {
+                item.classList.add('is-error');
+                bar.hidden = true;
+                show('failed', fill(text.failed, { message: message }));
+                buttons(false, again);
+                el.dispatchEvent(new CustomEvent('filehost:error', { bubbles: true, detail: { file: file.name, message: message } }));
+            }
+
+            function run() {
+                var done = 0;
+                var sending = false;
+                controller = typeof AbortController === 'function' ? new AbortController() : null;
+                item.classList.remove('is-error');
+                bar.hidden = false;
+                percent(done);
+                buttons(!!controller, false);
+
+                function uploading(spoken) {
+                    show('uploading', fill(text.uploading, { percent: done, size: sizeText(file.size) }), spoken);
+                }
+
+                upload(file, {
+                    getToken: function () { return getToken(el.getAttribute('data-token-url'), text); },
+                    keep: keep,
+                    signal: controller ? controller.signal : undefined,
+                    messages: own,
+                    onState: function (state, info) {
+                        sending = state === 'uploading';
+
+                        if (state === 'finishing') {
+                            buttons(false, false);
+                            show('finishing', text.finishing);
+                        } else if (state === 'waiting') {
+                            show('waiting', info.reason === 'queue' ? text.waitingQueue : text.waiting);
+                        } else {
+                            buttons(!!controller, false);
+                            uploading();
+                        }
+                    },
+                    onProgress: function (sent, all) {
+                        done = all ? Math.round(sent * 100 / all) : 0;
+                        percent(done);
+
+                        if (sending) {
+                            uploading();
+                        }
+                    }
                 }).then(function (video) {
-                    var link = document.createElement('a');
+                    var link = make('a', '');
                     link.href = video.watch_url;
                     link.target = '_blank';
                     link.rel = 'noopener';
-                    link.textContent = file.name;
-                    item.querySelector('.fhu__name').replaceChildren(link);
+                    link.appendChild(make('bdi', '', file.name));
+                    name.textContent = '';
+                    name.appendChild(link);
+                    percent(100);
+                    bar.hidden = true;
+                    show('done', text.done);
+                    buttons(false, false);
                     el.dispatchEvent(new CustomEvent('filehost:uploaded', { bubbles: true, detail: video }));
-                }).catch(function (error) {
-                    item.classList.add('is-error');
-                    item.querySelector('.fhu__name').textContent = file.name + ': ' + error.message;
-                    el.dispatchEvent(new CustomEvent('filehost:error', { bubbles: true, detail: { file: file.name, message: error.message } }));
+                }, function (error) {
+                    if (error.name === 'AbortError') {
+                        bar.hidden = true;
+                        show('canceled', text.canceled);
+                        buttons(false, true);
+                        return;
+                    }
+
+                    failed(error.message, true);
                 });
-            });
+            }
+
+            cancel.addEventListener('click', function () { controller.abort(); });
+            retry.addEventListener('click', run);
+
+            if (accepted(file, accept)) {
+                run();
+            } else {
+                failed(text.notAccepted, false);
+            }
         }
 
+        function start(files) {
+            Array.prototype.forEach.call(files, add);
+        }
+
+        pick.addEventListener('click', function () { input.click(); });
         input.addEventListener('change', function () { start(input.files); input.value = ''; });
         zone.addEventListener('dragover', function (e) { e.preventDefault(); zone.classList.add('is-over'); });
-        zone.addEventListener('dragleave', function () { zone.classList.remove('is-over'); });
+        zone.addEventListener('dragleave', function (e) { if (!zone.contains(e.relatedTarget)) { zone.classList.remove('is-over'); } });
         zone.addEventListener('drop', function (e) { e.preventDefault(); zone.classList.remove('is-over'); start(e.dataTransfer.files); });
     }
 
     function mountAll() {
-        Array.prototype.forEach.call(document.querySelectorAll('[data-filehost-uploader]'), mount);
+        Array.prototype.forEach.call(document.querySelectorAll('[data-filehost-uploader]'), function (el) { mount(el); });
     }
 
     root.FileHostUploader = { upload: upload, mount: mount };

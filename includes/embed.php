@@ -78,11 +78,12 @@ function filehost_render_block( $attributes ) {
 			'code'       => '',
 			'width'      => 0,
 			'height'     => 0,
-			'responsive' => true,
+			'responsive' => null,
 		)
 	);
 
-	return filehost_player_html( $attributes['code'], $attributes['width'], $attributes['height'], (bool) $attributes['responsive'] );
+	// A block that was never switched follows the setting, like width and height at 0.
+	return filehost_player_html( $attributes['code'], $attributes['width'], $attributes['height'], $attributes['responsive'] );
 }
 
 /* ---- Editor assets for the block ---- */
@@ -96,9 +97,16 @@ add_action(
 			array(
 				'embedBase'   => filehost_base_url() . '/e/',
 				'hasKey'      => filehost_option( 'api_key' ) !== '',
+				'canPick'     => filehost_user_can( 'edit_posts' ),
+				'width'       => (int) filehost_option( 'width' ),
+				'height'      => (int) filehost_option( 'height' ),
+				'responsive'  => (bool) filehost_option( 'responsive' ),
 				'settingsUrl' => admin_url( 'options-general.php?page=filehost' ),
 			)
 		);
-		filehost_enqueue_picker();
+
+		if ( filehost_user_can( 'edit_posts' ) ) {
+			filehost_enqueue_picker();
+		}
 	}
 );

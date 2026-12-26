@@ -16,7 +16,17 @@ jobs:
         with:
           php-version: '8.3'
           coverage: none
-          tools: wp-cli
+      - name: WP-CLI
+        run: |
+          cd "$RUNNER_TEMP"
+          build=https://raw.githubusercontent.com/wp-cli/builds/gh-pages/phar/wp-cli.phar
+          curl -fsSL --retry 3 -o wp-cli.phar "$build"
+          curl -fsSL --retry 3 -o wp-cli.phar.sha512 "$build.sha512"
+          echo "$(cat wp-cli.phar.sha512)  wp-cli.phar" | sha512sum -c -
+          mkdir -p bin
+          install -m 755 wp-cli.phar bin/wp
+          bin/wp --info
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
       - name: Check the version matches the tag
         run: |
           v="${GITHUB_REF_NAME#v}"

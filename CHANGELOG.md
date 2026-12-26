@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.0.5 (2026-12-26)
+
+- Files that are not videos: an import of one ends as failed and says why, and only videos can be dropped on the uploader.
+- Imports are followed with one API call for all of them, less often the longer they take. After the hourly API limit the plugin waits as long as FileHost.net asks.
+- Uploads wait while the encoding queue is full, keep asking while a file is being saved, and use a second address when the first does not answer.
+- DooPlay: posts without a FileHost player no longer hold up the gone player check. The title matcher keeps titles in every script and titles such as Cam, Dual or 1917, matches `S01E02` and `1x2` episodes, adds any number of matches at once and says when not all videos were compared.
+- A read-only API key is named in the settings. The saved upload folder stays when the folders cannot be loaded, and subfolders can be chosen.
+- Media picker: failed videos say Failed, private ones are marked, the library refreshes after an upload, and it works with the keyboard and screen readers.
+- Blocks follow the player size settings unless set on the block.
+- New setting: who can use the account.
+- The classic editor button works on every screen that shows it.
+- Uninstall removes the settings and scheduled task of every site of a network.
+
 ## 1.0.4 (2026-12-26)
 
 - Replace in posts keeps backslashes: block settings and code samples in a post are no longer damaged. The same for the other players of a movie or episode.

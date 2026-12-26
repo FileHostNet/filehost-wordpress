@@ -6,14 +6,21 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 /** Checks the nonce and capability of an AJAX call, answers an error otherwise. */
 function filehost_ajax_guard( $capability ) {
-	if ( ! check_ajax_referer( 'filehost', 'nonce', false ) || ! current_user_can( $capability ) ) {
+	if ( ! check_ajax_referer( 'filehost', 'nonce', false ) || ! filehost_user_can( $capability ) ) {
 		wp_send_json_error( array( 'message' => __( 'You are not allowed to do this.', 'filehost-video' ) ), 403 );
 	}
 }
 
 function filehost_ajax_result( $result ) {
 	if ( is_wp_error( $result ) ) {
-		wp_send_json_error( array( 'message' => $result->get_error_message() ), 200 );
+		$data = $result->get_error_data();
+		wp_send_json_error(
+			array(
+				'message'     => $result->get_error_message(),
+				'retry_after' => isset( $data['retry_after'] ) ? (int) $data['retry_after'] : 0,
+			),
+			200
+		);
 	}
 
 	wp_send_json_success( $result );
@@ -45,19 +52,33 @@ add_action(
 		$folders = array();
 
 		if ( $search === '' && $page === 1 ) {
-			$list    = $api->folders( $folder );
-			$folders = is_array( $list ) && isset( $list['folders'] ) ? $list['folders'] : array();
+			$tree    = filehost_folder_tree();
+			$folders = is_wp_error( $tree ) ? array() : $tree;
 		}
 
-		$out = array();
+		$rows    = (array) ( isset( $files['files'] ) ? $files['files'] : array() );
+		$waiting = array();
 
-		foreach ( (array) ( isset( $files['files'] ) ? $files['files'] : array() ) as $file ) {
+		foreach ( $rows as $file ) {
+			if ( (string) $file['canplay'] !== '1' ) {
+				$waiting[] = (string) $file['file_code'];
+			}
+		}
+
+		// The list does not tell a failed video from one still processing: one check for the whole page does.
+		$states = $waiting ? $api->check( $waiting ) : array();
+		$states = is_wp_error( $states ) ? array() : $states;
+		$out    = array();
+
+		foreach ( $rows as $file ) {
 			$out[] = array(
 				'file_code' => (string) $file['file_code'],
 				'title'     => (string) $file['title'],
 				'thumbnail' => (string) $file['thumbnail'],
 				'length'    => (int) $file['length'],
 				'canplay'   => (string) $file['canplay'] === '1',
+				'failed'    => isset( $states[ (string) $file['file_code'] ] ) && $states[ (string) $file['file_code'] ] === 'Error',
+				'private'   => isset( $file['public'] ) && (string) $file['public'] === '0',
 			);
 		}
 
@@ -86,12 +107,34 @@ add_action(
 	}
 );
 
+/* The imports the picker waits for, all from one API call. */
 add_action(
-	'wp_ajax_filehost_remote_status',
+	'wp_ajax_filehost_remote_list',
 	static function () {
 		filehost_ajax_guard( 'edit_posts' );
-		$code = isset( $_GET['code'] ) ? sanitize_text_field( wp_unslash( $_GET['code'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification -- nonce checked in filehost_ajax_guard()
-		filehost_ajax_result( FileHost_API::instance()->remote_status( $code ) );
+		$codes = isset( $_GET['codes'] ) ? explode( ',', sanitize_text_field( wp_unslash( $_GET['codes'] ) ) ) : array(); // phpcs:ignore WordPress.Security.NonceVerification -- nonce checked in filehost_ajax_guard()
+		$list  = FileHost_API::instance()->remote_status( $codes );
+
+		if ( is_wp_error( $list ) ) {
+			filehost_ajax_result( $list );
+		}
+
+		$rows = array();
+
+		foreach ( $codes as $code ) {
+			if ( ! isset( $list[ $code ] ) ) {
+				$rows[ $code ] = array( 'problem' => __( 'The import is no longer in your transfer list.', 'filehost-video' ) );
+				continue;
+			}
+
+			$rows[ $code ] = array(
+				'status'  => isset( $list[ $code ]['status'] ) ? (string) $list[ $code ]['status'] : '',
+				'code'    => isset( $list[ $code ]['final_file_code'] ) ? (string) $list[ $code ]['final_file_code'] : '',
+				'problem' => filehost_remote_problem( $list[ $code ] ),
+			);
+		}
+
+		wp_send_json_success( array( 'rows' => (object) $rows ) );
 	}
 );
 

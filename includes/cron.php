@@ -50,9 +50,7 @@ add_action(
 			)
 		);
 
-		foreach ( $pending as $id ) {
-			filehost_offload_refresh( (int) $id );
-		}
+		filehost_offload_refresh( $pending );
 
 		if ( function_exists( 'filehost_dooplay_check_batch' ) && filehost_dooplay_active() ) {
 			filehost_dooplay_check_batch( 100 );

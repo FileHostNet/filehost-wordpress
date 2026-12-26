@@ -13,7 +13,7 @@
         "title": { "type": "string", "default": "" },
         "width": { "type": "number", "default": 0 },
         "height": { "type": "number", "default": 0 },
-        "responsive": { "type": "boolean", "default": true }
+        "responsive": { "type": "boolean" }
     },
     "supports": { "align": ["wide", "full"], "html": false },
     "editorScript": "file:./index.js"

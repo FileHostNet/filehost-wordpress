@@ -17,7 +17,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 add_action(
 	'admin_menu',
 	static function () {
-		add_management_page( __( 'FileHost offload', 'filehost-video' ), __( 'FileHost offload', 'filehost-video' ), 'upload_files', 'filehost-offload', 'filehost_offload_page' );
+		add_management_page( __( 'FileHost offload', 'filehost-video' ), __( 'FileHost offload', 'filehost-video' ), filehost_capability( 'upload_files' ), 'filehost-offload', 'filehost_offload_page' );
 	}
 );
 
@@ -48,6 +48,7 @@ function filehost_offload_page() {
 		)
 	);
 	$nonce = wp_create_nonce( 'filehost' );
+	wp_enqueue_script( 'filehost-offload', FILEHOST_URL . 'assets/offload.js', array(), FILEHOST_VERSION, true );
 	?>
 	<div class="wrap filehost-wrap" id="filehost-offload" data-nonce="<?php echo esc_attr( $nonce ); ?>" data-ajax="<?php echo esc_url( admin_url( 'admin-ajax.php' ) ); ?>">
 		<h1 class="wp-heading-inline"><?php esc_html_e( 'FileHost offload', 'filehost-video' ); ?></h1>
@@ -88,53 +89,6 @@ function filehost_offload_page() {
 		echo wp_kses_post( is_string( $pagination ) ? $pagination : '' );
 		?>
 	</div>
-	<script>
-	(function () {
-		var root = document.getElementById('filehost-offload');
-		var ajax = root.getAttribute('data-ajax');
-		var nonce = root.getAttribute('data-nonce');
-
-		function call(action, id) {
-			var body = new URLSearchParams({ action: action, nonce: nonce, id: id });
-			return fetch(ajax, { method: 'POST', credentials: 'same-origin', body: body }).then(function (r) { return r.json(); });
-		}
-
-		function replaceRow(id, html) {
-			var row = root.querySelector('tr[data-id="' + id + '"]');
-			if (row && html) { row.outerHTML = html; }
-		}
-
-		function run(action, ids) {
-			return ids.reduce(function (p, id) {
-				return p.then(function () {
-					return call(action, id).then(function (json) {
-						if (json && json.data && json.data.row) { replaceRow(id, json.data.row); }
-						if (json && json.data && json.data.message) { window.alert(json.data.message); }
-					});
-				});
-			}, Promise.resolve());
-		}
-
-		root.addEventListener('click', function (e) {
-			var t = e.target;
-			if (t.matches('[data-filehost-all]')) {
-				root.querySelectorAll('tbody input[type=checkbox]').forEach(function (c) { c.checked = t.checked; });
-			}
-			if (t.matches('[data-filehost-send]')) {
-				run('filehost_offload_start', Array.prototype.map.call(root.querySelectorAll('tbody input[type=checkbox]:checked'), function (c) { return c.value; }));
-			}
-			if (t.matches('[data-filehost-refresh]')) {
-				run('filehost_offload_refresh', Array.prototype.map.call(root.querySelectorAll('tbody tr[data-pending]'), function (r) { return r.getAttribute('data-id'); }));
-			}
-			if (t.matches('[data-filehost-replace]')) {
-				run('filehost_offload_replace', [t.getAttribute('data-id')]);
-			}
-			if (t.matches('[data-filehost-delete]') && window.confirm(t.getAttribute('data-confirm'))) {
-				run('filehost_offload_delete', [t.getAttribute('data-id')]);
-			}
-		});
-	}());
-	</script>
 	<?php
 }
 
@@ -197,6 +151,17 @@ add_action(
 		}
 
 		$result = FileHost_API::instance()->remote_upload( $url, (string) filehost_option( 'folder' ), get_the_title( $post->ID ) );
+		$data   = is_wp_error( $result ) ? $result->get_error_data() : null;
+
+		// The hourly limit: nothing is wrong with this video, so it stays as it is and the sending stops.
+		if ( isset( $data['status'] ) && (int) $data['status'] === 429 ) {
+			wp_send_json_error(
+				array(
+					'message' => $result->get_error_message(),
+					'stop'    => true,
+				)
+			);
+		}
 
 		if ( is_wp_error( $result ) || empty( $result['filecode'] ) ) {
 			update_post_meta( $post->ID, '_filehost_status', 'error' );
@@ -211,37 +176,61 @@ add_action(
 	}
 );
 
-/** Updates one attachment's import from its remote upload status. */
-function filehost_offload_refresh( $id ) {
-	$remote = (string) get_post_meta( $id, '_filehost_remote', true );
+/** Updates the imports of attachments from their transfers, one API call for all of them. */
+function filehost_offload_refresh( array $ids ) {
+	$remotes = array();
 
-	if ( $remote === '' || get_post_meta( $id, '_filehost_code', true ) !== '' ) {
+	foreach ( $ids as $id ) {
+		$remote = (string) get_post_meta( (int) $id, '_filehost_remote', true );
+
+		if ( $remote !== '' && get_post_meta( (int) $id, '_filehost_code', true ) === '' ) {
+			$remotes[ (int) $id ] = $remote;
+		}
+	}
+
+	if ( ! $remotes ) {
 		return;
 	}
 
-	$row = FileHost_API::instance()->remote_status( $remote );
+	$list = FileHost_API::instance()->remote_status( array_values( $remotes ) );
 
-	if ( is_wp_error( $row ) || ! is_array( $row ) || ! isset( $row['status'] ) ) {
+	if ( is_wp_error( $list ) ) {
 		return;
 	}
 
-	if ( $row['status'] === 'finished' && ! empty( $row['final_file_code'] ) ) {
-		update_post_meta( $id, '_filehost_code', sanitize_text_field( $row['final_file_code'] ) );
-		update_post_meta( $id, '_filehost_status', 'ready' );
-	} elseif ( $row['status'] === 'error' ) {
-		update_post_meta( $id, '_filehost_status', 'error' );
-		update_post_meta( $id, '_filehost_error', __( 'FileHost.net could not import the file.', 'filehost-video' ) );
-	} else {
-		update_post_meta( $id, '_filehost_status', $row['status'] === 'working' ? 'working' : 'queued' );
+	foreach ( $remotes as $id => $remote ) {
+		$row     = isset( $list[ $remote ] ) ? $list[ $remote ] : array();
+		$problem = $row ? filehost_remote_problem( $row ) : __( 'The import is no longer in your transfer list.', 'filehost-video' );
+
+		if ( $problem !== '' ) {
+			update_post_meta( $id, '_filehost_status', 'error' );
+			update_post_meta( $id, '_filehost_error', wp_slash( $problem ) );
+		} elseif ( $row['status'] === 'finished' && ! empty( $row['final_file_code'] ) ) {
+			update_post_meta( $id, '_filehost_code', sanitize_text_field( $row['final_file_code'] ) );
+			update_post_meta( $id, '_filehost_status', 'ready' );
+		} else {
+			update_post_meta( $id, '_filehost_status', $row['status'] === 'working' ? 'working' : 'queued' );
+		}
 	}
 }
 
 add_action(
 	'wp_ajax_filehost_offload_refresh',
 	static function () {
-		$post = filehost_offload_attachment_from_request();
-		filehost_offload_refresh( $post->ID );
-		wp_send_json_success( array( 'row' => filehost_offload_row_html( $post ) ) );
+		filehost_ajax_guard( 'upload_files' );
+		$ids   = isset( $_POST['id'] ) ? array_filter( array_map( 'intval', explode( ',', sanitize_text_field( wp_unslash( $_POST['id'] ) ) ) ) ) : array(); // phpcs:ignore WordPress.Security.NonceVerification -- nonce checked in filehost_ajax_guard()
+		$posts = array();
+
+		foreach ( array_slice( $ids, 0, 50 ) as $id ) {
+			$post = get_post( $id );
+
+			if ( $post && $post->post_type === 'attachment' && current_user_can( 'edit_post', $id ) ) {
+				$posts[ $id ] = $post;
+			}
+		}
+
+		filehost_offload_refresh( array_keys( $posts ) );
+		wp_send_json_success( array( 'rows' => (object) array_map( 'filehost_offload_row_html', $posts ) ) );
 	}
 );
 

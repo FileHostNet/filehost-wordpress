@@ -54,8 +54,16 @@ class FileHost_API {
 				return $value !== null && $value !== '';
 			}
 		);
-		$url    = $this->base . $path;
-		$args   = array(
+		// After a 429 nothing is sent until the time FileHost.net named: asking on only uses up the next hour.
+		$wait_key = 'filehost_wait_' . md5( $this->key );
+		$left     = (int) get_transient( $wait_key ) - time();
+
+		if ( $left > 0 ) {
+			return $this->busy( __( 'Too many requests to FileHost.net. Try again later.', 'filehost-video' ), $left );
+		}
+
+		$url  = $this->base . $path;
+		$args = array(
 			'timeout' => 20,
 			'headers' => array(
 				'Authorization' => 'Bearer ' . $this->key,
@@ -78,6 +86,14 @@ class FileHost_API {
 		$code = (int) wp_remote_retrieve_response_code( $response );
 		$json = json_decode( (string) wp_remote_retrieve_body( $response ), true );
 
+		if ( $code === 429 && ! ( is_array( $json ) && isset( $json['status'] ) && $json['status'] === 'wait' ) ) {
+			$retry = (int) wp_remote_retrieve_header( $response, 'retry-after' );
+			$retry = max( 1, min( HOUR_IN_SECONDS, $retry > 0 ? $retry : MINUTE_IN_SECONDS ) );
+			set_transient( $wait_key, time() + $retry, $retry );
+
+			return $this->busy( is_array( $json ) && isset( $json['msg'] ) ? (string) $json['msg'] : __( 'Too many requests to FileHost.net. Try again later.', 'filehost-video' ), $retry );
+		}
+
 		if ( ! is_array( $json ) ) {
 			return new WP_Error( 'filehost_bad_answer', sprintf( /* translators: %d: HTTP status code */ __( 'FileHost.net answered with HTTP %d.', 'filehost-video' ), $code ) );
 		}
@@ -91,6 +107,17 @@ class FileHost_API {
 		}
 
 		return array_key_exists( 'result', $json ) ? $json['result'] : $json;
+	}
+
+	private function busy( $message, $retry_after ) {
+		return new WP_Error(
+			'filehost_api_429',
+			$message,
+			array(
+				'status'      => 429,
+				'retry_after' => (int) $retry_after,
+			)
+		);
 	}
 
 	public function account_info() {
@@ -174,11 +201,38 @@ class FileHost_API {
 		);
 	}
 
-	/** Row of a remote upload: status pending|working|finished|error, final_file_code once imported. */
-	public function remote_status( $code ) {
-		$result = $this->request( '/api/urlupload/status', array( 'file_code' => $code ) );
+	/**
+	 * Transfers, 50 per call: remote upload code => row (status pending|working|finished|error,
+	 * final_file_code once imported, final_type "file" for what is not a video, error). Codes that
+	 * FileHost.net does not know any more are left out.
+	 *
+	 * @return array|WP_Error
+	 */
+	public function remote_status( array $codes ) {
+		$rows = array();
 
-		return is_wp_error( $result ) ? $result : ( is_array( $result ) && isset( $result[0] ) ? $result[0] : array() );
+		foreach ( array_chunk( array_values( array_unique( array_map( 'strval', $codes ) ) ), 50 ) as $part ) {
+			$result = $this->request( '/api/urlupload/status', array( 'file_code' => implode( ',', $part ) ) );
+
+			if ( is_wp_error( $result ) ) {
+				$data = $result->get_error_data();
+
+				// None of them exists.
+				if ( isset( $data['status'] ) && (int) $data['status'] === 404 ) {
+					continue;
+				}
+
+				return $result;
+			}
+
+			foreach ( (array) $result as $row ) {
+				if ( isset( $row['file_code'] ) ) {
+					$rows[ (string) $row['file_code'] ] = (array) $row;
+				}
+			}
+		}
+
+		return $rows;
 	}
 
 	public function upload_token( $folder = '', $ttl = 3600 ) {

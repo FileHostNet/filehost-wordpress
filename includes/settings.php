@@ -13,6 +13,8 @@ function filehost_defaults() {
 		'height'           => 360,
 		'responsive'       => 1,
 		'dead_link_remove' => 0,
+		'min_role'         => '',
+		'read_only'        => 0,
 	);
 }
 
@@ -20,6 +22,16 @@ function filehost_option( $name ) {
 	$options = wp_parse_args( (array) get_option( 'filehost_settings', array() ), filehost_defaults() );
 
 	return isset( $options[ $name ] ) ? $options[ $name ] : null;
+}
+
+/** Choices of the lowest role that may use the account: capability => label. */
+function filehost_roles() {
+	return array(
+		''                     => __( 'Contributors and up', 'filehost-video' ),
+		'edit_published_posts' => __( 'Authors and up', 'filehost-video' ),
+		'edit_others_posts'    => __( 'Editors and up', 'filehost-video' ),
+		'manage_options'       => __( 'Administrators only', 'filehost-video' ),
+	);
 }
 
 function filehost_base_url() {
@@ -57,6 +69,8 @@ function filehost_sanitize_settings( $input ) {
 		'height'           => max( 90, min( 2160, (int) ( isset( $input['height'] ) ? $input['height'] : 360 ) ) ),
 		'responsive'       => empty( $input['responsive'] ) ? 0 : 1,
 		'dead_link_remove' => empty( $input['dead_link_remove'] ) ? 0 : 1,
+		'min_role'         => isset( $input['min_role'] ) && array_key_exists( (string) $input['min_role'], filehost_roles() ) ? (string) $input['min_role'] : '',
+		'read_only'        => 0,
 	);
 
 	if ( ! empty( $input['forget_key'] ) ) {
@@ -74,7 +88,19 @@ function filehost_sanitize_settings( $input ) {
 		}
 	}
 
+	if ( $out['api_key'] !== '' ) {
+		// Asking for an upload token changes nothing and is refused for a read-only key.
+		$probe            = ( new FileHost_API( $out['api_key'], $out['base_url'] ) )->upload_token( '', 60 );
+		$message          = is_wp_error( $probe ) ? $probe->get_error_message() : '';
+		$out['read_only'] = strpos( $message, 'read-only' ) !== false ? 1 : 0;
+
+		if ( $out['read_only'] ) {
+			add_settings_error( 'filehost_settings', 'filehost_read_only', __( 'This API key is read-only: uploading and importing will not work.', 'filehost-video' ), 'warning' );
+		}
+	}
+
 	delete_transient( 'filehost_stats' );
+	delete_transient( 'filehost_folders' );
 
 	return $out;
 }
@@ -85,7 +111,9 @@ function filehost_settings_page() {
 	}
 
 	$key     = (string) filehost_option( 'api_key' );
-	$folders = $key !== '' ? FileHost_API::instance()->folders( '' ) : array();
+	$folders = $key !== '' ? filehost_folder_tree() : array();
+	$saved   = (string) filehost_option( 'folder' );
+	$listed  = ! is_wp_error( $folders ) && in_array( $saved, array_column( $folders, 'fld_id' ), true );
 	?>
 	<div class="wrap filehost-wrap">
 		<h1><?php esc_html_e( 'FileHost', 'filehost-video' ); ?></h1>
@@ -101,6 +129,9 @@ function filehost_settings_page() {
 						<?php if ( $key !== '' ) : ?>
 							<label class="filehost-inline"><input type="checkbox" name="filehost_settings[forget_key]" value="1"> <?php esc_html_e( 'Remove key', 'filehost-video' ); ?></label>
 						<?php endif; ?>
+						<?php if ( $key !== '' && filehost_option( 'read_only' ) ) : ?>
+							<span class="filehost-badge is-dead" title="<?php esc_attr_e( 'Uploading and importing need a key with full access.', 'filehost-video' ); ?>"><?php esc_html_e( 'Read-only key', 'filehost-video' ); ?></span>
+						<?php endif; ?>
 					</td>
 				</tr>
 				<tr>
@@ -108,11 +139,26 @@ function filehost_settings_page() {
 					<td>
 						<select id="filehost_folder" name="filehost_settings[folder]">
 							<option value=""><?php esc_html_e( 'Top level', 'filehost-video' ); ?></option>
-							<?php if ( is_array( $folders ) && ! empty( $folders['folders'] ) ) : ?>
-								<?php foreach ( $folders['folders'] as $folder ) : ?>
-									<option value="<?php echo esc_attr( $folder['fld_id'] ); ?>" <?php selected( filehost_option( 'folder' ), $folder['fld_id'] ); ?>><?php echo esc_html( $folder['name'] ); ?></option>
-								<?php endforeach; ?>
+							<?php if ( $saved !== '' && ! $listed ) : ?>
+								<?php // Not in the list (it could not be loaded, or lies deeper): saving keeps it. ?>
+								<option value="<?php echo esc_attr( $saved ); ?>" selected><?php esc_html_e( 'Saved folder', 'filehost-video' ); ?></option>
 							<?php endif; ?>
+							<?php foreach ( ( is_wp_error( $folders ) ? array() : $folders ) as $folder ) : ?>
+								<option value="<?php echo esc_attr( $folder['fld_id'] ); ?>" <?php selected( $saved, $folder['fld_id'] ); ?>><?php echo esc_html( $folder['name'] ); ?></option>
+							<?php endforeach; ?>
+						</select>
+						<?php if ( is_wp_error( $folders ) ) : ?>
+							<p class="filehost-error"><?php echo esc_html( $folders->get_error_message() ); ?></p>
+						<?php endif; ?>
+					</td>
+				</tr>
+				<tr>
+					<th scope="row"><label for="filehost_min_role"><?php esc_html_e( 'Who can use the account', 'filehost-video' ); ?></label></th>
+					<td>
+						<select id="filehost_min_role" name="filehost_settings[min_role]">
+							<?php foreach ( filehost_roles() as $capability => $label ) : ?>
+								<option value="<?php echo esc_attr( $capability ); ?>" <?php selected( filehost_option( 'min_role' ), $capability ); ?>><?php echo esc_html( $label ); ?></option>
+							<?php endforeach; ?>
 						</select>
 					</td>
 				</tr>

@@ -36,6 +36,7 @@ Host your videos on [FileHost.net](https://filehost.net) and embed them anywhere
 | Classic editor | Click **FileHost video** next to Add Media. |
 | Any post | Paste `https://filehost.net/v/CODE` on its own line, or use `[filehost code="CODE" width="640" height="360"]`. |
 | Media > FileHost | Upload or import and copy the shortcode. |
+| Settings > FileHost | API key, upload folder, player size, and the lowest role that may use the account. |
 | Tools > FileHost offload | Send Media Library videos to FileHost.net and replace them in posts. |
 | Movies and episodes (DooPlay, Psyplay) | Use the **FileHost players** box. Tools > FileHost players matches uploads to posts and lists gone videos. |
 
@@ -56,7 +57,7 @@ The meta key and the post types can be changed with the `filehost_player_meta_ke
 
 ## Privacy and external service
 
-The plugin talks to the FileHost.net API with your key, sends your videos when you upload them, and sends file addresses when you import or offload. Visitors load the player from `https://filehost.net/e/`. See the [terms](https://filehost.net/terms-and-conditions).
+The plugin talks to the FileHost.net API with your key. Your server sends your site address (user agent), titles, file addresses and links you import or offload, and video codes; your browser sends the videos you upload with their file names. Visitors load the player from `https://filehost.net/e/`. The full list is in [readme.txt](readme.txt). [Terms](https://filehost.net/tos) and [privacy](https://filehost.net/privacy).
 
 ## Development
 
