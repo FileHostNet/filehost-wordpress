@@ -3,7 +3,7 @@
  * Plugin Name:       FileHost Video
  * Plugin URI:        https://filehost.net/integrations
  * Description:       Host your videos on FileHost.net and embed them anywhere: uploads from wp-admin, a video block, a media picker, link embeds, Media Library offload and DooPlay / Psyplay players.
- * Version:           1.0.3
+ * Version:           1.0.4
  * Requires at least: 6.0
  * Requires PHP:      7.4
  * Author:            FileHost.net
@@ -18,7 +18,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
-define( 'FILEHOST_VERSION', '1.0.3' );
+define( 'FILEHOST_VERSION', '1.0.4' );
 define( 'FILEHOST_FILE', __FILE__ );
 define( 'FILEHOST_DIR', plugin_dir_path( __FILE__ ) );
 define( 'FILEHOST_URL', plugin_dir_url( __FILE__ ) );

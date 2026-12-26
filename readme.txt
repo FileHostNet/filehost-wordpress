@@ -4,7 +4,7 @@ Tags: video, video hosting, embed, video player, dooplay
 Requires at least: 6.0
 Tested up to: 7.0
 Requires PHP: 7.4
-Stable tag: 1.0.3
+Stable tag: 1.0.4
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -59,6 +59,12 @@ Offload asks FileHost.net to fetch the file from your site, so the site has to b
 An "iframe" player with the FileHost.net player address, added next to your existing players.
 
 == Changelog ==
+
+= 1.0.4 =
+* Replace in posts keeps backslashes: block settings and code samples in a post are no longer damaged. The same for the other players of a movie or episode.
+* Replace in posts only changes posts you may edit, and says how many it left alone.
+* Delete local file waits until the video plays on FileHost.net and no post, playlist or page builder uses the file any more.
+* DooPlay: a player added or removed in the FileHost box stays that way when you press Update.
 
 = 1.0.3 =
 * Visitor uploads use the API host, api.filehost.net, by default.

@@ -36,7 +36,27 @@ function get_stylesheet() { return $GLOBALS['fh_template']; }
 function wp_parse_url($u, $c = -1) { return parse_url($u, $c); }
 function shortcode_atts($d, $a) { return array_merge($d, array_intersect_key((array) $a, $d)); }
 function get_post_meta($id, $k, $single = false) { return isset($GLOBALS['fh_meta'][$id][$k]) ? $GLOBALS['fh_meta'][$id][$k] : ''; }
-function update_post_meta($id, $k, $v) { $GLOBALS['fh_meta'][$id][$k] = $v; }
+// As WordPress: meta and posts take slashed values and store them without the slashes.
+function wp_unslash($v) { return is_array($v) ? array_map('wp_unslash', $v) : (is_string($v) ? stripslashes($v) : $v); }
+function wp_slash($v) { return is_array($v) ? array_map('wp_slash', $v) : (is_string($v) ? addslashes($v) : $v); }
+function update_post_meta($id, $k, $v) { $GLOBALS['fh_meta'][$id][$k] = wp_unslash($v); }
+function get_post_field($f, $id) { return $GLOBALS['fh_posts'][$id]; }
+function wp_update_post($p) { $GLOBALS['fh_posts'][$p['ID']] = wp_unslash($p['post_content']); return $p['ID']; }
+function is_wp_error($v) { return false; }
+function current_user_can($cap, $id = 0) { return !in_array($id, $GLOBALS['fh_locked'], true); }
+function wp_get_attachment_url($id) { return 'https://site.example/wp-content/uploads/2026/12/clip.mp4'; }
+class FH_WPDB {
+    public $posts = 'posts';
+    public $postmeta = 'postmeta';
+    public $asked = array();
+    public function esc_like($s) { return addcslashes($s, '_%\\'); }
+    public function prepare($sql, ...$args) { $this->asked = $args; return $sql; }
+    public function get_col($sql) { return array_keys($GLOBALS['fh_posts']); }
+    public function get_results($sql) { return array((object) array('ID' => 77, 'post_content' => '[playlist type="video" ids="7,42"]')); }
+}
+$GLOBALS['wpdb'] = new FH_WPDB();
+$GLOBALS['fh_posts'] = array();
+$GLOBALS['fh_locked'] = array();
 function delete_post_meta($id, $k) { unset($GLOBALS['fh_meta'][$id][$k]); }
 function remove_accents($s) { return $s; }
 
@@ -66,6 +86,22 @@ $players = filehost_players_get(5);
 check(count($players) === 2 && $players[0]['name'] === 'Other' && $players[1]['select'] === 'iframe' && $players[1]['url'] === 'https://filehost.net/e/abc123', 'existing players kept, iframe entry added');
 check(filehost_players_remove(5, array('abc123')) === 1 && count(filehost_players_get(5)) === 1, 'player removed, others kept');
 
+$GLOBALS['fh_meta'][6]['repeatable_fields'] = array(array('name' => 'A\\B', 'select' => 'ajax', 'idioma' => 'es', 'url' => '[x a="\\d"]'));
+filehost_players_add(6, 'abc123', 'FileHost');
+$players = filehost_players_get(6);
+check($players[0]['name'] === 'A\\B' && $players[0]['url'] === '[x a="\\d"]', 'other players keep their backslashes');
+filehost_players_remember(6, 'abc123', 'FileHost', true);
+$opened = time() - 60;
+$GLOBALS['fh_meta'][6]['repeatable_fields'] = array($players[0]); // The theme saves the table from before.
+filehost_players_reapply(6, $opened);
+check(count(filehost_players_get(6)) === 2 && get_post_meta(6, '_filehost_changes', true) === '', 'a player added while the edit screen was open survives Update');
+filehost_players_remember(6, 'abc123', '', false);
+filehost_players_reapply(6, $opened);
+check(count(filehost_players_get(6)) === 1, 'a removed player stays removed');
+filehost_players_remember(6, 'old999', 'FileHost', true);
+filehost_players_reapply(6, time() + 60);
+check(count(filehost_players_get(6)) === 1, 'changes from before the edit screen are not made again');
+
 check(filehost_normalize_title('The.Matrix.1999.1080p.BluRay.x264.mkv') === 'the matrix', 'release name normalised');
 check(filehost_normalize_title('The Matrix (1999)') === 'the matrix', 'post title normalised');
 check(filehost_title_year('The.Matrix.1999.1080p') === 1999, 'year read');
@@ -79,6 +115,18 @@ $content = "A\n<!-- wp:video {\"id\":42} -->\n<figure class=\"wp-block-video\"><
 $new = preg_replace('#<!-- wp:video \{[^}]*"id":42\b[^}]*\} -->.*?<!-- /wp:video -->#s', $block, $content);
 $new = preg_replace('#\[video\b[^\]]*' . $quoted . '[^\]]*\](?:\s*\[/video\])?#', '[filehost code="abc123"]', $new);
 check(strpos($new, $block) !== false && strpos($new, '[filehost code="abc123"]') !== false && strpos($new, 'wp:video') === false && strpos($new, '[video') === false, 'video block and shortcode replaced');
+
+$rest = '<!-- wp:code {"content":"\\u003cb\\u003e"} --><code>C:\\temp\\new</code><!-- /wp:code -->';
+$GLOBALS['fh_posts'] = array(1 => $content . $rest, 2 => $content, 3 => 'Nothing here');
+$GLOBALS['fh_locked'] = array(2);
+$done = filehost_offload_replace_in_posts(42, 'abc123');
+check($done === array(1, 1), 'one post changed, the post of somebody else left alone');
+check(strpos($GLOBALS['fh_posts'][1], $rest) !== false && strpos($GLOBALS['fh_posts'][1], $block) !== false, 'backslashes of the post are kept');
+check($GLOBALS['fh_posts'][2] === $content, 'a post the user may not edit is not touched');
+$GLOBALS['fh_posts'] = array(1 => 'x');
+check(filehost_offload_references(42) === 2, 'posts and a playlist still using the file are counted');
+check(filehost_offload_references(4) === 1, 'the playlist holds other videos');
+check(strpos($GLOBALS['wpdb']->asked[2], 'wp-content\\\\/uploads') !== false, 'the address is also looked for as JSON writes it');
 
 check(in_array('wp_ajax_filehost_token', $GLOBALS['fh_hooks'], true) && in_array('wp_ajax_filehost_dp_add', $GLOBALS['fh_hooks'], true), 'AJAX actions registered');
 

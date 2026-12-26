@@ -34,7 +34,8 @@ function filehost_players_get( $post_id ) {
 }
 
 function filehost_players_save( $post_id, array $players ) {
-	update_post_meta( $post_id, filehost_player_meta_key(), array_values( $players ) );
+	// Slashed, as update_post_meta() expects: other players' values keep their backslashes.
+	update_post_meta( $post_id, filehost_player_meta_key(), wp_slash( array_values( $players ) ) );
 }
 
 /** Code of a FileHost player entry, '' for any other player. */
@@ -81,6 +82,38 @@ function filehost_players_remove( $post_id, array $codes ) {
 	return count( $players ) - count( $kept );
 }
 
+/**
+ * Remembers a change made with the FileHost box while the edit screen is open. The theme's own player table on
+ * that screen still shows the players from before, and Update would write them back.
+ */
+function filehost_players_remember( $post_id, $code, $label, $added ) {
+	$changes          = (array) get_post_meta( $post_id, '_filehost_changes', true );
+	$changes          = array_filter( $changes, 'is_array' );
+	$changes[ $code ] = array(
+		'label' => $label,
+		'added' => (bool) $added,
+		'time'  => time(),
+	);
+	update_post_meta( $post_id, '_filehost_changes', wp_slash( $changes ) );
+}
+
+/** After the theme saved its table: makes the changes again that are newer than the edit screen ($opened, a time). */
+function filehost_players_reapply( $post_id, $opened ) {
+	foreach ( (array) get_post_meta( $post_id, '_filehost_changes', true ) as $code => $change ) {
+		if ( ! is_array( $change ) || (int) $change['time'] < (int) $opened ) {
+			continue;
+		}
+
+		if ( $change['added'] ) {
+			filehost_players_add( $post_id, (string) $code, (string) $change['label'] );
+		} else {
+			filehost_players_remove( $post_id, array( (string) $code ) );
+		}
+	}
+
+	delete_post_meta( $post_id, '_filehost_changes' );
+}
+
 if ( ! filehost_dooplay_active() ) {
 	return;
 }
@@ -99,6 +132,8 @@ add_action(
 function filehost_dooplay_meta_box( $post ) {
 	$dead = (array) get_post_meta( $post->ID, '_filehost_dead', true );
 	echo '<div class="filehost-dp" data-post="' . (int) $post->ID . '" data-nonce="' . esc_attr( wp_create_nonce( 'filehost' ) ) . '" data-ajax="' . esc_url( admin_url( 'admin-ajax.php' ) ) . '">';
+	wp_nonce_field( 'filehost_dp_save', 'filehost_dp_nonce', false );
+	echo '<input type="hidden" name="filehost_dp_opened" value="' . esc_attr( (string) time() ) . '">';
 	echo '<ul class="filehost-dp-list">';
 
 	foreach ( filehost_players_get( $post->ID ) as $player ) {
@@ -182,6 +217,7 @@ add_action(
 		}
 
 		filehost_players_add( $post_id, $code, $label );
+		filehost_players_remember( $post_id, $code, $label, true );
 		wp_send_json_success( array( 'list' => filehost_dooplay_list_html( $post_id ) ) );
 	}
 );
@@ -192,8 +228,24 @@ add_action(
 		$post_id = filehost_dooplay_post_from_request();
 		$code    = isset( $_POST['code'] ) ? preg_replace( '/[^A-Za-z0-9_-]/', '', (string) wp_unslash( $_POST['code'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification -- nonce checked in filehost_ajax_guard()
 		filehost_players_remove( $post_id, array( $code ) );
+		filehost_players_remember( $post_id, $code, '', false );
 		wp_send_json_success( array( 'list' => filehost_dooplay_list_html( $post_id ) ) );
 	}
+);
+
+add_action(
+	'save_post',
+	static function ( $post_id ) {
+		$nonce  = isset( $_POST['filehost_dp_nonce'] ) ? sanitize_text_field( wp_unslash( $_POST['filehost_dp_nonce'] ) ) : '';
+		$opened = isset( $_POST['filehost_dp_opened'] ) ? (int) $_POST['filehost_dp_opened'] : 0;
+
+		if ( $opened <= 0 || wp_is_post_revision( $post_id ) || wp_is_post_autosave( $post_id ) || ! wp_verify_nonce( $nonce, 'filehost_dp_save' ) || ! current_user_can( 'edit_post', $post_id ) ) {
+			return;
+		}
+
+		filehost_players_reapply( (int) $post_id, $opened );
+	},
+	999
 );
 
 /* ---- Admin column ---- */

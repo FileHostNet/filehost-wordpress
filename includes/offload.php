@@ -109,7 +109,7 @@ function filehost_offload_page() {
 				return p.then(function () {
 					return call(action, id).then(function (json) {
 						if (json && json.data && json.data.row) { replaceRow(id, json.data.row); }
-						if (json && !json.success && json.data && json.data.message) { window.alert(json.data.message); }
+						if (json && json.data && json.data.message) { window.alert(json.data.message); }
 					});
 				});
 			}, Promise.resolve());
@@ -245,7 +245,10 @@ add_action(
 	}
 );
 
-/** Replaces the attachment's video blocks and [video] shortcodes in posts by the FileHost player. Returns the number of posts changed. */
+/**
+ * Replaces the attachment's video blocks and [video] shortcodes in posts by the FileHost player, in the posts
+ * the user may edit. Returns array( changed, skipped ): posts changed, and posts of others left as they are.
+ */
 function filehost_offload_replace_in_posts( $id, $code ) {
 	global $wpdb;
 
@@ -264,6 +267,7 @@ function filehost_offload_replace_in_posts( $id, $code ) {
 	$shortcode = '[filehost code="' . esc_attr( $code ) . '"]';
 	$quoted    = preg_quote( $path !== '' ? $path : $url, '#' );
 	$changed   = 0;
+	$skipped   = 0;
 
 	foreach ( $posts as $row_post_id ) {
 		$content = (string) get_post_field( 'post_content', $row_post_id, 'raw' );
@@ -271,18 +275,68 @@ function filehost_offload_replace_in_posts( $id, $code ) {
 		$new     = preg_replace( '#<!-- wp:video[^>]*-->(?:(?!<!-- /wp:video -->).)*?' . $quoted . '.*?<!-- /wp:video -->#s', $block, (string) $new );
 		$new     = preg_replace( '#\[video\b[^\]]*' . $quoted . '[^\]]*\](?:\s*\[/video\])?#', $shortcode, (string) $new );
 
-		if ( is_string( $new ) && $new !== $content ) {
-			wp_update_post(
-				array(
-					'ID'           => (int) $row_post_id,
-					'post_content' => $new,
-				)
-			);
+		if ( ! is_string( $new ) || $new === $content ) {
+			continue;
+		}
+
+		if ( ! current_user_can( 'edit_post', (int) $row_post_id ) ) {
+			++$skipped;
+			continue;
+		}
+
+		// wp_update_post() takes slashed text: without wp_slash() every backslash of the post is lost.
+		$saved = wp_update_post(
+			array(
+				'ID'           => (int) $row_post_id,
+				'post_content' => wp_slash( $new ),
+			),
+			true
+		);
+
+		if ( is_wp_error( $saved ) ) {
+			++$skipped;
+		} else {
 			++$changed;
 		}
 	}
 
-	return $changed;
+	return array( $changed, $skipped );
+}
+
+/** Number of posts that still use the attachment's file: in the text, in a video playlist, or in the data of page builders and themes. */
+function filehost_offload_references( $id ) {
+	global $wpdb;
+
+	$path = (string) wp_parse_url( (string) wp_get_attachment_url( $id ), PHP_URL_PATH );
+
+	if ( $path === '' ) {
+		return 0;
+	}
+
+	$like    = '%' . $wpdb->esc_like( $path ) . '%';
+	$escaped = '%' . $wpdb->esc_like( str_replace( '/', '\\/', $path ) ) . '%'; // As JSON writes it.
+	$ids     = $wpdb->get_col(
+		$wpdb->prepare(
+			"SELECT ID FROM {$wpdb->posts} WHERE ID <> %d AND post_status NOT IN ('trash', 'auto-draft', 'inherit') AND (post_content LIKE %s OR post_content LIKE %s)
+			UNION SELECT p.ID FROM {$wpdb->postmeta} m INNER JOIN {$wpdb->posts} p ON p.ID = m.post_id
+			WHERE p.ID <> %d AND p.post_status NOT IN ('trash', 'auto-draft', 'inherit') AND (m.meta_value LIKE %s OR m.meta_value LIKE %s)",
+			$id,
+			$like,
+			$escaped,
+			$id,
+			$like,
+			$escaped
+		)
+	);
+	$lists   = $wpdb->get_results( "SELECT ID, post_content FROM {$wpdb->posts} WHERE post_status NOT IN ('trash', 'auto-draft', 'inherit') AND post_content LIKE '%[playlist%'" );
+
+	foreach ( (array) $lists as $row ) {
+		if ( preg_match( '#\[playlist\b[^\]]*\bids=["\']?[\d,\s]*\b' . (int) $id . '\b#', (string) $row->post_content ) ) {
+			$ids[] = $row->ID;
+		}
+	}
+
+	return count( array_unique( array_map( 'intval', (array) $ids ) ) );
 }
 
 add_action(
@@ -295,12 +349,14 @@ add_action(
 			wp_send_json_error( array( 'message' => __( 'The video is not on FileHost.net yet.', 'filehost-video' ) ) );
 		}
 
-		$count = filehost_offload_replace_in_posts( $post->ID, $code );
+		list( $count, $skipped ) = filehost_offload_replace_in_posts( $post->ID, $code );
 		update_post_meta( $post->ID, '_filehost_replaced', (int) get_post_meta( $post->ID, '_filehost_replaced', true ) + $count );
 		wp_send_json_success(
 			array(
 				'row'     => filehost_offload_row_html( $post ),
 				'changed' => $count,
+				/* translators: %d: number of posts */
+				'message' => $skipped > 0 ? sprintf( _n( '%d post was not changed: you are not allowed to edit it.', '%d posts were not changed: you are not allowed to edit them.', $skipped, 'filehost-video' ), $skipped ) : '',
 			)
 		);
 	}
@@ -311,8 +367,28 @@ add_action(
 	static function () {
 		$post = filehost_offload_attachment_from_request();
 
-		if ( get_post_meta( $post->ID, '_filehost_code', true ) === '' || ! current_user_can( 'delete_post', $post->ID ) ) {
+		$code = (string) get_post_meta( $post->ID, '_filehost_code', true );
+
+		if ( $code === '' || ! current_user_can( 'delete_post', $post->ID ) ) {
 			wp_send_json_error( array( 'message' => __( 'You are not allowed to do this.', 'filehost-video' ) ) );
+		}
+
+		// The local file may be the only copy that plays: it goes once FileHost.net plays the video and nothing here uses the file.
+		$status = FileHost_API::instance()->check( array( $code ) );
+
+		if ( is_wp_error( $status ) ) {
+			wp_send_json_error( array( 'message' => $status->get_error_message() ) );
+		}
+
+		if ( ! isset( $status[ $code ] ) || strcasecmp( $status[ $code ], 'Active' ) !== 0 ) {
+			wp_send_json_error( array( 'message' => __( 'The video does not play on FileHost.net yet, so the local file was kept. Try again when it is ready.', 'filehost-video' ) ) );
+		}
+
+		$used = filehost_offload_references( $post->ID );
+
+		if ( $used > 0 ) {
+			/* translators: %d: number of posts */
+			wp_send_json_error( array( 'message' => sprintf( _n( '%d post still uses the local file, so it was kept. Replace it there first.', '%d posts still use the local file, so it was kept. Replace it there first.', $used, 'filehost-video' ), $used ) ) );
 		}
 
 		wp_delete_attachment( $post->ID, true );

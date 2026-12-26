@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.0.4 (2026-12-26)
+
+- Replace in posts keeps backslashes: block settings and code samples in a post are no longer damaged. The same for the other players of a movie or episode.
+- Replace in posts only changes posts you may edit, and says how many it left alone.
+- Delete local file waits until the video plays on FileHost.net and no post, playlist or page builder uses the file any more.
+- DooPlay: a player added or removed in the FileHost box stays that way when you press Update.
+
 ## 1.0.3 (2026-12-25)
 
 - Visitor uploads use the API host, api.filehost.net, by default.
