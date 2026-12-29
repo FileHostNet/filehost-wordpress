@@ -1,8 +1,18 @@
 # FileHost Video for WordPress
 
-Host your videos on [FileHost.net](https://filehost.net) and embed them anywhere in WordPress: posts, pages, the block editor, the classic editor, and the DooPlay and Psyplay movie themes. Uploads go straight from the browser to FileHost.net, so your server never carries the file and PHP upload limits do not apply. Every view in the FileHost.net player counts for your earnings.
+![A post in the WordPress editor with the FileHost player in it and the settings of the FileHost Video block](.github/screenshots/preview.webp)
 
-![The media picker over the block editor: videos with thumbnail and length, search, upload and import](.github/screenshots/media-picker.png)
+Upload, choose and embed your [FileHost.net](https://filehost.net) videos without leaving WordPress. Files go straight from your browser to FileHost.net, so your server never carries them and PHP upload limits do not apply. Every view in the player counts for your earnings.
+
+Works in the block editor, the classic editor, and with the DooPlay and Psyplay movie themes.
+
+**Your whole library in the editor.** Browse folders, search, and click a video to insert it.
+
+![The FileHost library over the editor: eight videos with thumbnail, length and title](.github/screenshots/library.webp)
+
+**Upload while you write.** Drop several videos at once and insert each one when it is there.
+
+![The upload tab: one video ready to insert, two uploading with progress bars](.github/screenshots/upload.webp)
 
 ## Requirements
 
@@ -23,16 +33,14 @@ Host your videos on [FileHost.net](https://filehost.net) and embed them anywhere
 - **DooPlay and Psyplay players**: a FileHost players box on movies and episodes, a title matcher that adds players to posts in bulk, and a check that finds players whose video is gone.
 - **Dashboard widget** with views, earnings and balance.
 
-| The block in a post | Settings > FileHost |
-|---|---|
-| ![The FileHost Video block with the buttons Choose or upload and Embed](.github/screenshots/block.png) | ![API key, upload folder, who can use the account and player size](.github/screenshots/settings.png) |
-
 ## Installation
 
 1. Download `filehost-video-<version>.zip` from [Releases](../../releases).
 2. In WordPress: Plugins > Add New > Upload Plugin, choose the zip, install and activate.
 3. On FileHost.net, create an API key in [Settings > API Access](https://filehost.net/dashboard/settings/api).
 4. In WordPress: Settings > FileHost, paste the key and save. Pick a default upload folder if you like.
+
+![Settings > FileHost: API key, upload folder, who can use the account and player size](.github/screenshots/settings.webp)
 
 ## Usage
 
