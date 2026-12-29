@@ -139,7 +139,11 @@
         }
 
         var tabs = h('div', { class: 'filehost-tablist', role: 'tablist' });
-        var head = h('div', { class: 'filehost-tabs' }, [tabs]);
+        var head = h('div', { class: 'filehost-tabs' }, [
+            C.logo ? h('img', { class: 'filehost-logo', src: C.logo, alt: 'FileHost' }) : null,
+            tabs,
+            h('a', { class: 'filehost-open', href: C.base + '/dashboard', target: '_blank', rel: 'noopener', title: T.open, 'aria-label': T.open }, [h('span', { class: 'dashicons dashicons-external', 'aria-hidden': 'true' })])
+        ]);
         var panes = h('div', { class: 'filehost-panes' });
         container.appendChild(head);
         container.appendChild(panes);
@@ -155,9 +159,9 @@
             });
         }
 
-        function addTab(label, pane) {
+        function addTab(label, icon, pane) {
             var n = tabs.children.length;
-            var button = h('button', { type: 'button', class: 'filehost-tab', role: 'tab', id: uid + '-tab' + n, 'aria-controls': uid + '-pane' + n, text: label });
+            var button = h('button', { type: 'button', class: 'filehost-tab', role: 'tab', id: uid + '-tab' + n, 'aria-controls': uid + '-pane' + n }, [h('span', { class: 'dashicons dashicons-' + icon, 'aria-hidden': 'true' }), label]);
             pane.id = uid + '-pane' + n;
             pane.setAttribute('role', 'tabpanel');
             pane.setAttribute('aria-labelledby', uid + '-tab' + n);
@@ -253,14 +257,15 @@
             timer = setTimeout(function () { state.term = search.value.trim(); load(true); }, 350);
         });
         more.addEventListener('click', function () { state.page++; load(false); });
-        addTab(T.library, lib);
+        addTab(T.library, 'format-video', lib);
         load(true);
 
         if (C.canUpload) {
             /* ---- Upload ---- */
             var up = h('div', { class: 'filehost-up' });
             var input = h('input', { type: 'file', accept: 'video/*', multiple: 'multiple', hidden: 'hidden' });
-            var drop = h('button', { type: 'button', class: 'filehost-drop', onclick: function () { input.click(); } }, [h('span', { class: 'dashicons dashicons-upload', 'aria-hidden': 'true' }), h('span', { text: T.choose })]);
+            var drop = h('button', { type: 'button', class: 'filehost-drop', onclick: function () { input.click(); } }, [h('span', { class: 'filehost-drop-icon', 'aria-hidden': 'true' }), h('span', { text: T.choose })]);
+            drop.firstChild.innerHTML = '<svg viewBox="0 0 44 52" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5"><path d="M28 2H6a3 3 0 0 0-3 3v42a3 3 0 0 0 3 3h32a3 3 0 0 0 3-3V15zM28 2v10a3 3 0 0 0 3 3h10"/><path class="filehost-drop-arrow" d="M22 40V24m-7 7 7-7 7 7"/></svg>';
             var list = h('div', { class: 'filehost-list' });
             var M = C.upload || {};
             up.appendChild(input);
@@ -273,7 +278,7 @@
                     var title = file.name.replace(/\.[^.]+$/, '');
                     var label = h('span', { class: 'filehost-row-name', text: file.name });
                     var status = h('span', { class: 'filehost-row-status', role: 'status' });
-                    var row = h('div', { class: 'filehost-row' }, [h('div', { class: 'filehost-row-top' }, [label, status]), h('div', { class: 'filehost-progress' }, [bar])]);
+                    var row = h('div', { class: 'filehost-row' }, [h('div', { class: 'filehost-row-top' }, [h('span', { class: 'dashicons dashicons-video-alt3', 'aria-hidden': 'true' }), label, status]), h('div', { class: 'filehost-progress' }, [bar])]);
                     var sending = false;
                     list.appendChild(row);
 
@@ -332,7 +337,7 @@
             drop.addEventListener('dragover', function (e) { e.preventDefault(); drop.classList.add('is-over'); });
             drop.addEventListener('dragleave', function () { drop.classList.remove('is-over'); });
             drop.addEventListener('drop', function (e) { e.preventDefault(); drop.classList.remove('is-over'); uploadFiles(e.dataTransfer.files); });
-            addTab(T.upload, up);
+            addTab(T.upload, 'upload', up);
 
             /* ---- Import link ---- */
             var imp = h('form', { class: 'filehost-import' });
@@ -365,7 +370,7 @@
                     status.textContent = err.message;
                 });
             });
-            addTab(T.link, imp);
+            addTab(T.link, 'admin-links', imp);
         }
 
         if (onClose) {
@@ -387,7 +392,7 @@
         var last = items[items.length - 1];
         var at = document.activeElement;
 
-        if (items.length && (!modal.contains(at) || at === (e.shiftKey ? first : last))) {
+        if (items.length && (!modal.contains(at) || at === (e.shiftKey ? first : last) || (e.shiftKey && at === modal.firstChild))) {
             e.preventDefault();
             (e.shiftKey ? last : first).focus();
         }
@@ -426,7 +431,8 @@
 
         modal.hidden = false;
         document.body.classList.add('filehost-modal-open');
-        (modal.querySelector('[role="tab"][aria-selected="true"]') || modal.firstChild).focus();
+        // The dialog itself, not a tab: that showed a focus frame around the active tab after every click.
+        modal.firstChild.focus();
     }
 
     function close() {

@@ -14,7 +14,7 @@
 (function (root) {
     'use strict';
 
-    var PARALLEL = 3;
+    var PARALLEL = 6;
     var PARALLEL_MAX = 8;
     var RETRIES = 6;
     var FILES = 2;                  // files sent at once, the others wait
@@ -23,6 +23,7 @@
 
     var MESSAGES = {
         label: 'Drop videos here or click to choose',
+        hint: '',
         waiting: 'Waiting',
         waitingQueue: 'Waiting for the encoding queue',
         uploading: 'Uploading {percent}% of {size}',
@@ -526,17 +527,35 @@
 
     /* ---- Drop-in element ---- */
 
-    var CSS = '.fhu{font:14px/1.4 system-ui,sans-serif;color:inherit;text-align:start}'
-        + '.fhu__pick{display:block;width:100%;box-sizing:border-box;margin:0;border:1px dashed #5b6070;border-radius:4px;padding:20px;background:transparent;color:inherit;font:inherit;text-align:center;cursor:pointer}'
-        + '.fhu__pick:focus-visible,.fhu__btn:focus-visible,.fhu__name a:focus-visible{outline:2px solid #4a7dff;outline-offset:2px}'
-        + '.fhu.is-over .fhu__pick{border-color:#4a7dff;background:rgba(74,125,255,.08)}.fhu input[type=file]{display:none}'
-        + '.fhu__list{list-style:none;margin:10px 0 0;padding:0}.fhu__item{display:flex;flex-wrap:wrap;align-items:center;column-gap:10px;margin:8px 0 0}'
-        + '.fhu__name{flex:1 1 40%;min-width:0;overflow-wrap:anywhere}.fhu__name a{color:#4a7dff}'
-        + '.fhu__bar{flex:1 0 100%;height:6px;border-radius:4px;background:rgba(127,127,127,.25);overflow:hidden;margin-top:4px}'
-        + '.fhu__bar i{display:block;height:100%;width:0;background:#4a7dff}.fhu__item.is-error .fhu__status{color:#e5534b}'
-        + '.fhu__btn{margin:0;padding:2px 10px;border:1px solid #5b6070;border-radius:4px;background:transparent;color:inherit;font:inherit;cursor:pointer}'
+    // Colors follow the page (currentColor and see-through grays), so it fits light and dark sites.
+    // --fhu-accent on the element or a parent sets the accent color.
+    var CSS = '.fhu{--fhu-a:var(--fhu-accent,#2a62ff);--fhu-line:rgba(127,133,146,.32);font:15px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:inherit;text-align:start}'
+        + '.fhu__pick{display:flex;flex-direction:column;align-items:center;justify-content:center;width:100%;min-height:172px;box-sizing:border-box;margin:0;border:1px dashed rgba(127,133,146,.7);border-radius:4px;padding:24px 20px;background:rgba(127,133,146,.05);color:inherit;font:inherit;font-weight:600;text-align:center;cursor:pointer;transition:border-color .15s,background-color .15s}'
+        + '.fhu__pick svg{display:block;width:44px;height:52px;margin:0 0 14px}.fhu__pick svg path+path{stroke:var(--fhu-a)}'
+        + '.fhu__hint{display:block;margin-top:4px;font-size:13px;font-weight:400;opacity:.72}'
+        + '.fhu__pick:hover,.fhu.is-over .fhu__pick{border-color:var(--fhu-a)}.fhu.is-over .fhu__pick{border-style:solid;background:rgba(74,125,255,.1)}.fhu input[type=file]{display:none}'
+        + '.fhu__pick:focus-visible,.fhu__btn:focus-visible,.fhu__name a:focus-visible{outline:2px solid var(--fhu-a);outline-offset:2px}'
+        + '.fhu__list{list-style:none;margin:12px 0 0;padding:0}.fhu__list:empty{display:none}'
+        + '.fhu__item{display:grid;grid-template-columns:32px minmax(0,1fr) auto;column-gap:12px;align-items:center;margin:8px 0 0;padding:11px 14px;border:1px solid var(--fhu-line);border-radius:4px;list-style:none}'
+        + '.fhu__icon{grid-column:1;grid-row:1/3;display:flex;align-items:center;justify-content:center;width:32px;height:32px;border-radius:4px;background:rgba(127,133,146,.14);color:var(--fhu-a)}.fhu__icon svg{display:block;width:18px;height:18px}'
+        + '.fhu__name{grid-column:2;grid-row:1;min-width:0;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.fhu__name a{color:inherit;text-decoration:none}.fhu__name a:hover{text-decoration:underline}'
+        + '.fhu__status{grid-column:2;grid-row:2;font-size:13px;opacity:.76;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}'
+        + '.fhu__btn{grid-column:3;grid-row:1/3;margin:0;padding:6px 12px;border:1px solid var(--fhu-line);border-radius:4px;background:transparent;color:inherit;font:inherit;font-size:13px;font-weight:600;line-height:1.4;cursor:pointer}.fhu__btn:hover{background:rgba(127,133,146,.14)}'
+        + '.fhu__bar{grid-column:1/-1;grid-row:3;height:4px;margin-top:11px;border-radius:2px;background:rgba(127,133,146,.22);overflow:hidden}'
+        + '.fhu__bar i{display:block;height:100%;width:0;border-radius:2px;background:var(--fhu-a);transition:width .2s linear}'
+        + '.fhu__item[data-state=done] .fhu__icon{background:rgba(34,160,90,.14);color:#22a05a}'
+        + '.fhu__item.is-error .fhu__icon{background:rgba(229,83,75,.14);color:#e5534b}.fhu__item.is-error .fhu__status{color:#e5534b;opacity:1}'
         + '.fhu__item [hidden]{display:none}'
-        + '.fhu__live{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}';
+        + '.fhu__live{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}'
+        + '@media (prefers-reduced-motion:reduce){.fhu__pick,.fhu__bar i{transition:none}}';
+
+    var LINE = ' fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"';
+    var ICONS = {
+        pick: '<svg viewBox="0 0 44 52" aria-hidden="true"' + LINE + ' stroke-width="2.5"><path d="M28 2H6a3 3 0 0 0-3 3v42a3 3 0 0 0 3 3h32a3 3 0 0 0 3-3V15zM28 2v10a3 3 0 0 0 3 3h10"/><path d="M22 40V24m-7 7 7-7 7 7"/></svg>',
+        video: '<svg viewBox="0 0 24 24" aria-hidden="true" fill="currentColor"><path opacity=".45" d="m17.5 10.200 3.700-2.300a.8.8 0 0 1 1.300.7v6.800a.8.8 0 0 1-1.300.7l-3.700-2.300z"/><rect x="1.500" y="5.500" width="14.500" height="13" rx="2"/></svg>',
+        done: '<svg viewBox="0 0 24 24" aria-hidden="true"' + LINE + ' stroke-width="2.600"><path d="m4.500 12.500 5 5 10-11"/></svg>',
+        failed: '<svg viewBox="0 0 24 24" aria-hidden="true"' + LINE + ' stroke-width="2.600"><path d="M12 5v8.500M12 18.500v.1"/></svg>'
+    };
 
     // Extensions FileHost.net takes as video: some systems give .mkv, .ts and others no video type.
     var VIDEO = /\.(3gp|asf|avi|divx|flv|m2ts|m2v|m4v|mkv|mov|mp4|mpe?g|mts|mxf|ogg|ogv|qt|rm|rmvb|ts|vob|webm|wmv|xvid)$/;
@@ -633,13 +652,24 @@
             own.label = el.getAttribute('data-label');
         }
 
+        if (el.getAttribute('data-hint')) {
+            own.hint = el.getAttribute('data-hint');
+        }
+
         Object.keys((options && options.messages) || {}).forEach(function (k) { own[k] = options.messages[k]; });
         var text = texts(own);
         var accept = el.hasAttribute('data-accept') ? el.getAttribute('data-accept') : 'video/*';
 
         var zone = make('div', 'fhu');
-        var pick = make('button', 'fhu__pick', text.label);
+        var pick = make('button', 'fhu__pick');
         pick.type = 'button';
+        pick.innerHTML = ICONS.pick;
+        pick.appendChild(make('span', 'fhu__label', text.label));
+
+        if (text.hint) {
+            pick.appendChild(make('span', 'fhu__hint', text.hint));
+        }
+
         var input = document.createElement('input');
         input.type = 'file';
         input.multiple = true;
@@ -653,6 +683,7 @@
 
         function add(file) {
             var item = make('li', 'fhu__item');
+            var icon = make('span', 'fhu__icon');
             var name = make('span', 'fhu__name');
             var status = make('span', 'fhu__status');
             var cancel = make('button', 'fhu__btn fhu__cancel', text.cancel);
@@ -663,6 +694,7 @@
             var controller = null;
             var said = '';
 
+            name.title = file.name;
             name.appendChild(make('bdi', '', file.name));
             cancel.type = retry.type = 'button';
             cancel.hidden = retry.hidden = true;
@@ -673,7 +705,7 @@
             bar.setAttribute('aria-valuemin', '0');
             bar.setAttribute('aria-valuemax', '100');
             bar.appendChild(fillBar);
-            [name, status, cancel, retry, bar].forEach(function (node) { item.appendChild(node); });
+            [icon, name, status, cancel, retry, bar].forEach(function (node) { item.appendChild(node); });
             list.appendChild(item);
 
             function percent(value) {
@@ -688,6 +720,7 @@
 
                 if (said !== key) {
                     said = key;
+                    icon.innerHTML = ICONS[key] || ICONS.video;
                     live.textContent = file.name + ': ' + (spoken || message);
                 }
             }

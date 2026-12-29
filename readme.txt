@@ -4,7 +4,7 @@ Tags: video, video hosting, embed, video player, dooplay
 Requires at least: 6.0
 Tested up to: 7.0
 Requires PHP: 7.4
-Stable tag: 1.0.5
+Stable tag: 1.0.6
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -60,6 +60,13 @@ Offload asks FileHost.net to fetch the file from your site, so the site has to b
 An "iframe" player with the FileHost.net player address, added next to your existing players.
 
 == Changelog ==
+
+= 1.0.6 =
+* New look of the media picker: FileHost.net logo, clear tabs with icons, larger pictures, a new upload area and a layout for phones.
+* Square and vertical thumbnails keep their card in shape.
+* The More button only shows when there are more videos.
+* The FileHost Video block shows the FileHost.net icon in the block list, the toolbar and the sidebar.
+* Faster uploads: more parts are sent at once from the start.
 
 = 1.0.5 =
 * Files that are not videos: an import of one ends as failed and says why, and only videos can be dropped on the uploader.

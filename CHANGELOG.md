@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.0.6 (2026-12-29)
+
+- New look of the media picker: FileHost.net logo, clear tabs with icons, larger pictures, a new upload area and a layout for phones.
+- Square and vertical thumbnails keep their card in shape.
+- The More button only shows when there are more videos.
+- The FileHost Video block shows the FileHost.net icon in the block list, the toolbar and the sidebar.
+- Faster uploads: more parts are sent at once from the start.
+
 ## 1.0.5 (2026-12-26)
 
 - Files that are not videos: an import of one ends as failed and says why, and only videos can be dropped on the uploader.

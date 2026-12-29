@@ -27,7 +27,17 @@
         }
     }
 
+    // The FileHost mark, in the list of blocks and on the block.
+    var mark = el('svg', { viewBox: '0 0 32 32', width: 24, height: 24, 'aria-hidden': true },
+        el('rect', { width: 32, height: 32, rx: 7, fill: '#2a62ff' }),
+        el('g', { fill: '#fff', transform: 'translate(16 16) scale(.64) translate(-16 -16) skewX(-14) translate(3.24 0)' },
+            el('rect', { x: 6, y: 4, width: 6.5, height: 24, rx: 1.2 }),
+            el('path', { d: 'M15.2 4h12.3l-2.5 6.5h-9.8a1.2 1.2 0 0 1-1.2-1.2V5.2A1.2 1.2 0 0 1 15.2 4ZM15.2 13.5h8.3L21 20h-5.8a1.2 1.2 0 0 1-1.2-1.2v-4.1a1.2 1.2 0 0 1 1.2-1.2Z' })
+        )
+    );
+
     wp.blocks.registerBlockType('filehost/video', {
+        icon: mark,
         edit: function (props) {
             var a = props.attributes;
             var set = props.setAttributes;
@@ -49,7 +59,7 @@
 
             if (!a.code) {
                 return el('div', blockProps, inspector,
-                    el(c.Placeholder, { icon: 'video-alt3', label: __('FileHost Video', 'filehost-video') },
+                    el(c.Placeholder, { icon: mark, label: __('FileHost Video', 'filehost-video') },
                         cfg.hasKey === false
                             ? el('a', { href: cfg.settingsUrl }, __('Add your API key', 'filehost-video'))
                             : cfg.canPick === false ? null : el(c.Button, { variant: 'primary', onClick: function () { pick(set); } }, __('Choose or upload', 'filehost-video')),
