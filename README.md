@@ -2,6 +2,8 @@
 
 Host your videos on [FileHost.net](https://filehost.net) and embed them anywhere in WordPress: posts, pages, the block editor, the classic editor, and the DooPlay and Psyplay movie themes. Uploads go straight from the browser to FileHost.net, so your server never carries the file and PHP upload limits do not apply. Every view in the FileHost.net player counts for your earnings.
 
+![The media picker over the block editor: videos with thumbnail and length, search, upload and import](.github/screenshots/media-picker.png)
+
 ## Requirements
 
 | | |
@@ -20,6 +22,10 @@ Host your videos on [FileHost.net](https://filehost.net) and embed them anywhere
 - **Media Library offload**: send existing videos to FileHost.net, then replace them in your posts. Local files are only deleted when you ask.
 - **DooPlay and Psyplay players**: a FileHost players box on movies and episodes, a title matcher that adds players to posts in bulk, and a check that finds players whose video is gone.
 - **Dashboard widget** with views, earnings and balance.
+
+| The block in a post | Settings > FileHost |
+|---|---|
+| ![The FileHost Video block with the buttons Choose or upload and Embed](.github/screenshots/block.png) | ![API key, upload folder, who can use the account and player size](.github/screenshots/settings.png) |
 
 ## Installation
 
